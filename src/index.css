@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --font-sans: "Inter", sans-serif;
+
+  --color-cell-bg: #0B0D11;
+  --color-panel: #12161E;
+  --color-bezel: #1B212C;
+  --color-rule: #262F3F;
+  --color-amber-dyno: #F59E0B;
+  --color-boost-blue: #38BDF8;
+  --color-egt-orange: #FB923C;
+  --color-fault-red: #EF4444;
+  --color-nominal-green: #10B981;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #0B0D11;
+    font-family: var(--font-sans);
+    color: #e2e8f0;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom thin motorsport scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0d1117;
+}
+::-webkit-scrollbar-thumb {
+  background: #283344;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3b4b63;
+}
+
+/* Precision range sliders */
+input[type="range"].dyno-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  background: #1b212c;
+  border: 1px solid #262f3f;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].dyno-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #f59e0b;
+  border: 1px solid #fef3c7;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+input[type="range"].dyno-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+input[type="range"].dyno-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: #f59e0b;
+  border: 1px solid #fef3c7;
+  cursor: pointer;
+}
+
+input[type="range"].dyno-slider.blue-slider::-webkit-slider-thumb {
+  background: #38bdf8;
+  border-color: #e0f2fe;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+}
+
+input[type="range"].dyno-slider.red-slider::-webkit-slider-thumb {
+  background: #ef4444;
+  border-color: #fee2e2;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.5);
+}
