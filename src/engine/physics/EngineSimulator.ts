@@ -70,6 +70,7 @@ export class EngineSimulator {
   // Limiter & Launch control cut timers
   private limiterCutTimer = 0;
   private ignitionCutActive = false;
+  private shiftCutTimer = 0;
 
   // Dyno sweep state
   private dynoPullActive = false;
@@ -90,6 +91,8 @@ export class EngineSimulator {
   private pendingKnockPing = 0;
   private pendingCrunch = 0;
   private pendingStarterClunk = 0;
+  private pendingShiftBurp = 0;
+  private pendingBeltChirp = 0;
 
   // Telemetry snapshot buffer
   private telemetry: TelemetryFrame;
@@ -180,6 +183,8 @@ export class EngineSimulator {
       knockPingPulse: 0,
       catastrophicCrunchPulse: 0,
       starterClunkPulse: 0,
+      shiftBurpPulse: 0,
+      beltChirpPulse: 0,
       activeAlarms: [],
     };
   }
@@ -242,6 +247,7 @@ export class EngineSimulator {
   }
 
   public setControls(partial: Partial<SimControls>): void {
+    const prevGear = this.controls.gear;
     Object.assign(this.controls, partial);
     if (partial.ignitionOn === false) {
       this.running = false;
@@ -252,6 +258,20 @@ export class EngineSimulator {
     this.controls.dynoBrakeLoad = Math.max(0, Math.min(1, this.controls.dynoBrakeLoad));
     this.controls.clutch = Math.max(0, Math.min(1, this.controls.clutch));
     this.controls.gear = Math.max(0, Math.min(6, Math.round(this.controls.gear)));
+
+    if (
+      partial.gear !== undefined &&
+      this.controls.mode === 'gearbox' &&
+      this.controls.gear > prevGear &&
+      prevGear > 0 &&
+      this.running &&
+      !this.damage.seized &&
+      this.actualThrottle > 0.35 &&
+      this.rpm > 1600
+    ) {
+      this.shiftCutTimer = 0.085;
+      this.pendingShiftBurp = Math.min(1, 0.55 + this.actualThrottle * 0.45);
+    }
   }
 
   public triggerStartEngine(): void {
@@ -346,26 +366,29 @@ export class EngineSimulator {
     const clampedDt = Math.min(0.05, Math.max(0.0001, dtSec));
     this.accumulatorSec += clampedDt;
 
-    // Reset one-shot flags before stepping
-    this.pendingBackfire = 0;
-    this.pendingBov = 0;
-    this.pendingSurge = 0;
-    this.pendingKnockPing = 0;
-    this.pendingCrunch = 0;
-    this.pendingStarterClunk = 0;
-
     while (this.accumulatorSec >= this.fixedDt) {
       this.stepFixed(this.fixedDt);
       this.accumulatorSec -= this.fixedDt;
     }
 
-    // Transfer pulses to frame
+    // Transfer pulses to frame and clear pending accumulators
     this.telemetry.backfirePulse = this.pendingBackfire;
     this.telemetry.bovWhooshPulse = this.pendingBov;
     this.telemetry.surgeFlutterPulse = this.pendingSurge;
     this.telemetry.knockPingPulse = this.pendingKnockPing;
     this.telemetry.catastrophicCrunchPulse = this.pendingCrunch;
     this.telemetry.starterClunkPulse = this.pendingStarterClunk;
+    this.telemetry.shiftBurpPulse = this.pendingShiftBurp;
+    this.telemetry.beltChirpPulse = this.pendingBeltChirp;
+
+    this.pendingBackfire = 0;
+    this.pendingBov = 0;
+    this.pendingSurge = 0;
+    this.pendingKnockPing = 0;
+    this.pendingCrunch = 0;
+    this.pendingStarterClunk = 0;
+    this.pendingShiftBurp = 0;
+    this.pendingBeltChirp = 0;
 
     return this.telemetry;
   }
@@ -457,12 +480,27 @@ export class EngineSimulator {
       this.limiterCutTimer = 0;
     }
 
+    if (this.shiftCutTimer > 0) {
+      this.shiftCutTimer = Math.max(0, this.shiftCutTimer - dt);
+    }
+    const effectiveIgnitionCut = this.ignitionCutActive || this.shiftCutTimer > 0;
+
     const antiLagActive =
       this.running &&
       this.specs.hasTurbo &&
       this.config.induction.turbo.antiLag &&
       effectiveThrottle < 0.25 &&
       this.rpm > 2400;
+
+    if (
+      this.running &&
+      this.specs.hasSupercharger &&
+      this.config.induction.supercharger.pulleyRatio >= 2.0 &&
+      (effectiveThrottle - this.prevThrottle) / Math.max(0.0001, dt) > 4.2 &&
+      this.rpm > 1800
+    ) {
+      this.pendingBeltChirp = Math.max(this.pendingBeltChirp, 0.8);
+    }
 
     // Step Induction & Exhaust
     this.induction = stepInductionAndExhaust(
@@ -493,7 +531,7 @@ export class EngineSimulator {
       this.rpm,
       effectiveThrottle,
       this.running,
-      this.ignitionCutActive,
+      effectiveIgnitionCut,
       antiLagActive,
       this.egtC,
       this.coolantTempC,
@@ -506,6 +544,7 @@ export class EngineSimulator {
     this.oilPressurePsi = comb.oilPressurePsi;
     this.pendingBackfire = Math.max(this.pendingBackfire, comb.backfirePulse);
     this.pendingKnockPing = Math.max(this.pendingKnockPing, comb.knockPingPulse);
+    const boostedFlame = this.shiftCutTimer > 0 ? Math.max(comb.flameIntensity, 0.72) : comb.flameIntensity;
 
     // Kinematic inertial forces
     const rodLoadKn = computePistonRodTensionKn(
@@ -556,7 +595,7 @@ export class EngineSimulator {
         dmgRes.rodKnockLevel,
         false,
         false,
-        comb.flameIntensity,
+        boostedFlame,
         comb.exhaustSmokeBlack,
         comb.exhaustSmokeBlue,
         comb.exhaustSmokeWhite,
@@ -678,7 +717,7 @@ export class EngineSimulator {
       dmgRes.rodKnockLevel,
       revLimiterActive,
       launchActive,
-      comb.flameIntensity,
+      boostedFlame,
       comb.exhaustSmokeBlack,
       comb.exhaustSmokeBlue,
       comb.exhaustSmokeWhite,
@@ -816,7 +855,7 @@ export class EngineSimulator {
     const cycleMod = this.specs.isRotary ? 360 : 720;
     for (let i = 0; i < this.specs.cylinders.length; i++) {
       const status = this.damage.cylinders[i] ?? 'intact';
-      if (!this.running || this.ignitionCutActive || status === 'thrown_rod') {
+      if (!this.running || this.ignitionCutActive || this.shiftCutTimer > 0 || status === 'thrown_rod') {
         t.cylinderFlashes[i] = 0;
         continue;
       }

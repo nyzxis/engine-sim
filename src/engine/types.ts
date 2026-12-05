@@ -259,6 +259,17 @@ export type CameraPreset =
   | 'exhaust'
   | 'front';
 
+export type GraphicsQuality = 'high' | 'balanced' | 'performance';
+
+export interface AudioMixerLevels {
+  master: number;
+  exhaust: number;
+  intake: number;
+  boost: number;
+  mechanical: number;
+  room: number;
+}
+
 export type SimDriveMode = 'dyno' | 'gearbox';
 
 export interface DynoSample {
@@ -350,6 +361,8 @@ export interface TelemetryFrame {
   knockPingPulse: number;
   catastrophicCrunchPulse: number;
   starterClunkPulse: number;
+  shiftBurpPulse: number;
+  beltChirpPulse: number;
   activeAlarms: string[];
 }
 

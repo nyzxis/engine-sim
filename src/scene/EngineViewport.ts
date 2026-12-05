@@ -1,27 +1,37 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { getEngineGeometry } from '../engine/physics/kinematics';
 import type {
   CameraPreset,
   CutawayMode,
   EngineConfig,
+  GraphicsQuality,
   TelemetryFrame,
 } from '../engine/types';
+import { EffectsSystem } from './EffectsSystem';
 import {
   buildEngineAssembly,
   type EngineAssemblyHandle,
 } from './EngineAssemblyBuilder';
+import { FlowVisualizer } from './FlowVisualizer';
 import {
   buildInductionAndExhaust,
   type InductionExhaustHandle,
 } from './InductionExhaustBuilder';
-import { EffectsSystem } from './EffectsSystem';
 import {
   createMaterialPalette,
   updateThermalGlow,
   type MaterialPalette,
 } from './materials';
+import {
+  createProceduralTextures,
+  type ProceduralTextureSet,
+} from './textures';
 
 export class EngineViewport {
   private container: HTMLElement;
@@ -32,16 +42,22 @@ export class EngineViewport {
   private pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget;
 
+  private composer: EffectComposer;
+  private bloomPass: UnrealBloomPass;
+  private keyLight!: THREE.DirectionalLight;
+
+  private textures: ProceduralTextureSet;
   private engineRoot = new THREE.Group();
   private palette: MaterialPalette | null = null;
   private assembly: EngineAssemblyHandle | null = null;
   private inductionExhaust: InductionExhaustHandle | null = null;
   private effects: EffectsSystem;
+  private flowVisualizer: FlowVisualizer;
 
   private cutawayMode: CutawayMode = 'xray';
+  private graphicsQuality: GraphicsQuality = 'high';
   private resizeObserver: ResizeObserver;
 
-  // Smooth camera transition
   private camAnimating = false;
   private camTargetPos = new THREE.Vector3();
   private camTargetLook = new THREE.Vector3();
@@ -49,15 +65,17 @@ export class EngineViewport {
 
   constructor(container: HTMLElement, initialConfig: EngineConfig) {
     this.container = container;
+    const initW = Math.max(1, container.clientWidth || 1280);
+    const initH = Math.max(1, container.clientHeight || 720);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
+    this.renderer.setSize(initW, initH);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -66,17 +84,17 @@ export class EngineViewport {
     this.scene.background = new THREE.Color(0x0b0d11);
     this.scene.fog = new THREE.FogExp2(0x0b0d11, 0.11);
 
+    this.textures = createProceduralTextures();
+
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
     this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.9;
+    this.scene.environmentIntensity = 0.92;
 
-    const w = Math.max(1, container.clientWidth);
-    const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(44, w / h, 0.05, 45);
-    this.camera.position.set(1.55, 0.85, 1.55);
+    this.camera = new THREE.PerspectiveCamera(44, initW / initH, 0.05, 45);
+    this.camera.position.set(1.55, 0.85, -1.55);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -92,26 +110,43 @@ export class EngineViewport {
     this.setupDynoCellEnvironment();
 
     this.scene.add(this.engineRoot);
-    this.effects = new EffectsSystem();
+    this.effects = new EffectsSystem(this.textures);
     this.engineRoot.add(this.effects.root);
+    this.flowVisualizer = new FlowVisualizer(this.textures);
+    this.engineRoot.add(this.flowVisualizer.root);
+
+    // Post-Processing Composer with Selective HDR Bloom
+    this.composer = new EffectComposer(this.renderer);
+    const renderPass = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(initW, initH),
+      0.3,
+      0.32,
+      1.32
+    );
+    const outputPass = new OutputPass();
+    this.composer.addPass(renderPass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(outputPass);
 
     this.rebuildEngine(initialConfig);
     this.setCameraPreset('overview');
+    this.setGraphicsQuality('high');
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
   }
 
   private setupDynoCellEnvironment(): void {
-    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.2);
-    keyLight.position.set(3.2, 4.5, 2.8);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 14;
-    this.scene.add(keyLight);
+    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 2.25);
+    this.keyLight.position.set(3.2, 4.5, 2.8);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 14;
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.15);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.2);
     rimLight.position.set(-3.0, 2.4, -2.6);
     this.scene.add(rimLight);
 
@@ -119,13 +154,13 @@ export class EngineViewport {
     underFill.position.set(0, -0.35, 0.8);
     this.scene.add(underFill);
 
-    // Dyno cell concrete floor & precision metric grid
     const floorGeo = new THREE.PlaneGeometry(18, 18);
     floorGeo.rotateX(-Math.PI / 2);
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x0e1218,
+      map: this.textures.concreteFloorAlbedo,
+      roughnessMap: this.textures.concreteFloorRough,
       roughness: 0.72,
-      metalness: 0.25,
+      metalness: 0.22,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
     floor.position.y = -0.44;
@@ -143,10 +178,49 @@ export class EngineViewport {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.composer.setSize(w, h);
+    this.bloomPass.resolution.set(w, h);
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'high') {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.keyLight.castShadow = true;
+      this.bloomPass.enabled = true;
+      this.effects.setQualityScale(1.0);
+    } else if (quality === 'balanced') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = false;
+      this.keyLight.castShadow = false;
+      this.bloomPass.enabled = true;
+      this.effects.setQualityScale(0.65);
+    } else {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.keyLight.castShadow = false;
+      this.bloomPass.enabled = false;
+      this.effects.setQualityScale(0.4);
+    }
+    this.handleResize();
+  }
+
+  public setFlowVisible(visible: boolean): void {
+    this.flowVisualizer.setVisible(visible);
+  }
+
+  public getCameraSpatialMic(): { exhaustBias: number; intakeBias: number } {
+    const z = this.camera.position.z;
+    const dist = Math.max(0.5, this.camera.position.length());
+    const zNorm = z / dist; // -1 = front, +1 = rear exhaust
+    const exhaustBias = 0.72 + Math.max(0, zNorm) * 0.48;
+    const intakeBias = 0.72 + Math.max(0, -zNorm) * 0.48;
+    return { exhaustBias, intakeBias };
   }
 
   public rebuildEngine(config: EngineConfig): void {
-    // Clean old engine assemblies
     if (this.assembly) {
       this.engineRoot.remove(this.assembly.root);
       this.assembly.dispose();
@@ -163,7 +237,7 @@ export class EngineViewport {
     }
 
     const specs = getEngineGeometry(config);
-    const pal = createMaterialPalette(config.architecture.blockMaterial);
+    const pal = createMaterialPalette(config.architecture.blockMaterial, this.textures);
     this.palette = pal;
 
     const assembly = buildEngineAssembly(config, specs, pal);
@@ -176,7 +250,8 @@ export class EngineViewport {
     this.engineRoot.add(indEx.root);
     this.inductionExhaust = indEx;
 
-    this.effects.bindExhaustTips(indEx.exhaustTips);
+    this.effects.bindAssembly(indEx.exhaustTips, assembly.anchors);
+    this.flowVisualizer.bindCurves(indEx.intakeFlowCurves, indEx.exhaustFlowCurves);
   }
 
   public setCutawayMode(mode: CutawayMode): void {
@@ -222,13 +297,12 @@ export class EngineViewport {
 
   public renderFrame(telemetry: TelemetryFrame, dtSec: number): void {
     if (telemetry.catastrophicCrunchPulse > 0.5) {
-      this.seizureJoltTimer = 0.42;
+      this.seizureJoltTimer = 0.45;
     }
 
-    // Torque roll + engine mount shake
     const jolt =
       this.seizureJoltTimer > 0
-        ? Math.sin(this.seizureJoltTimer * 85) * 0.045 * (this.seizureJoltTimer / 0.42)
+        ? Math.sin(this.seizureJoltTimer * 85) * 0.052 * (this.seizureJoltTimer / 0.45)
         : 0;
     this.seizureJoltTimer = Math.max(0, this.seizureJoltTimer - dtSec);
 
@@ -241,7 +315,6 @@ export class EngineViewport {
       (Math.random() - 0.5) * vib * 0.4
     );
 
-    // Update animated internals
     this.assembly?.updateAnimation(
       telemetry.crankAngleRad,
       telemetry.crankAngleDeg,
@@ -263,7 +336,8 @@ export class EngineViewport {
       updateThermalGlow(this.palette.thermalMaterials, telemetry.egtC);
     }
 
-    this.effects.update(telemetry, dtSec);
+    this.effects.update(telemetry, this.cutawayMode, dtSec);
+    this.flowVisualizer.update(telemetry, dtSec);
 
     if (this.camAnimating) {
       const alpha = Math.min(1, dtSec * 6.5);
@@ -275,7 +349,11 @@ export class EngineViewport {
     }
 
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    if (this.graphicsQuality === 'performance') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
   }
 
   public dispose(): void {
@@ -284,7 +362,10 @@ export class EngineViewport {
     this.assembly?.dispose();
     this.inductionExhaust?.dispose();
     this.effects.dispose();
+    this.flowVisualizer.dispose();
     this.palette?.dispose();
+    this.textures.dispose();
+    this.composer.dispose();
     this.envRT.dispose();
     this.pmremGenerator.dispose();
     this.renderer.dispose();

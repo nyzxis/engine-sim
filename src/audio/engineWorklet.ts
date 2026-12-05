@@ -19,12 +19,18 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     this.mechanicalGain = 0.14;
     this.hasResonator = false;
     this.hasDualBankWidth = false;
+    this.isDirectInjection = false;
+    this.camLopeFactor = 0.2;
 
-    // Live smoothed state targets
+    // Live smoothed state targets & mixer channel weights
     this.targetRpm = 950;
     this.targetThrottle = 0;
     this.targetLoad = 0.1;
     this.targetBoost = 0;
+    this.exhaustMix = 0.85;
+    this.intakeMix = 0.75;
+    this.mechMix = 0.65;
+    this.coolantTempC = 86;
     this.running = true;
     this.cranking = false;
     this.seized = false;
@@ -32,15 +38,18 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     this.antiLag = false;
     this.rodKnockLevel = 0;
     this.valveFloat = false;
-    this.cylStatuses = new Array(16).fill(0); // 0=ok,1=knock,2=weak,3=dead
+    this.cylStatuses = new Array(16).fill(0);
 
     // Smoothed sample-rate values
     this.curRpm = 950;
     this.curThrottle = 0;
     this.curLoad = 0.1;
+    this.curExhMix = 0.85;
+    this.curIntMix = 0.75;
+    this.curMechMix = 0.65;
     this.crankDeg = 0;
 
-    // Fast LCG PRNG for organic noise & cycle-to-cycle jitter
+    // Fast LCG PRNG
     this.rng = 133742069;
     this.cylJitter = new Float32Array(16);
     for (let i = 0; i < 16; i++) this.cylJitter[i] = 1.0;
@@ -58,21 +67,23 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     this.wg2R = new Float32Array(2048);
     this.wgIdx = 0;
 
-    // One-pole lowpass damping & DC blocker state
+    // Filter & DC blocker states
     this.lp1L = 0;
     this.lp1R = 0;
     this.lp2L = 0;
     this.lp2R = 0;
     this.intakeLp = 0;
+    this.fanLp = 0;
     this.dcPrevInL = 0;
     this.dcPrevOutL = 0;
     this.dcPrevInR = 0;
     this.dcPrevOutR = 0;
 
-    // Overrun pop / crackle envelope
+    // Envelopes
     this.popEnv = 0;
     this.popFreqPhase = 0;
     this.knockEnv = 0;
+    this.diTickEnv = 0;
     this.prevStrokeIndex = new Int32Array(16).fill(-1);
 
     this.port.onmessage = (e) => {
@@ -93,11 +104,17 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
         this.mechanicalGain = msg.mechanicalGain ?? 0.14;
         this.hasResonator = !!msg.hasResonator;
         this.hasDualBankWidth = !!msg.hasDualBankWidth;
+        this.isDirectInjection = !!msg.isDirectInjection;
+        this.camLopeFactor = msg.camLopeFactor ?? 0.2;
       } else if (msg.type === 'state') {
         this.targetRpm = msg.rpm ?? 0;
         this.targetThrottle = msg.throttle ?? 0;
         this.targetLoad = msg.load ?? 0;
         this.targetBoost = msg.boostPsi ?? 0;
+        this.exhaustMix = msg.exhaustMix ?? 0.85;
+        this.intakeMix = msg.intakeMix ?? 0.75;
+        this.mechMix = msg.mechMix ?? 0.65;
+        this.coolantTempC = msg.coolantTempC ?? 86;
         this.running = !!msg.running;
         this.cranking = !!msg.cranking;
         this.seized = !!msg.seized;
@@ -131,28 +148,31 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     const intakeStartDeg = this.isRotary ? 185 : 370;
     const intakeLenDeg = this.isRotary ? 95 : 155;
 
-    const unitScale = 1.1 / Math.sqrt(Math.max(1, this.unitCount));
+    const unitScale = 1.12 / Math.sqrt(Math.max(1, this.unitCount));
     const revStepMult = 6.0 / sr;
     const mask = this.bufMask;
 
-    // Damping coefficients from exhaust setup
     const totalDamp = Math.min(0.84, Math.max(0.08, this.mufflerDamp * 0.72 + this.catDamp * 0.28));
     const lpAlpha1 = 1 - totalDamp * 0.65;
     const lpAlpha2 = 1 - totalDamp * 0.82;
     const feedbackGain1 = (this.hasResonator ? 0.36 : 0.48) * (1 - totalDamp * 0.42);
     const feedbackGain2 = 0.44 * (1 - totalDamp * 0.48);
 
+    const fanActivity = Math.max(0, Math.min(1, (this.coolantTempC - 88) / 22));
+
     for (let s = 0; s < outL.length; s++) {
-      // Smooth parameter slewing per sample
       this.curRpm += (this.targetRpm - this.curRpm) * 0.0028;
       this.curThrottle += (this.targetThrottle - this.curThrottle) * 0.0035;
       this.curLoad += (this.targetLoad - this.curLoad) * 0.0025;
+      this.curExhMix += (this.exhaustMix - this.curExhMix) * 0.002;
+      this.curIntMix += (this.intakeMix - this.curIntMix) * 0.002;
+      this.curMechMix += (this.mechMix - this.curMechMix) * 0.002;
 
       const rpm = this.curRpm;
       const thr = this.curThrottle;
       const load = this.curLoad;
+      const rpmMorph = Math.min(1, Math.max(0, (rpm - 1200) / 7200));
 
-      // Advance crank angle
       this.crankDeg = (this.crankDeg + rpm * revStepMult) % cycleDeg;
 
       let intakeSample = 0;
@@ -165,68 +185,75 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
           ? 0.1
           : 0.04;
 
+      // Cam-overlap idle chop for sport/race cams below 1850 RPM
+      const lopeAmt = !this.isRotary && this.camLopeFactor > 0.25 && rpm < 1850
+        ? (1 - Math.max(0, (rpm - 900) / 950)) * this.camLopeFactor
+        : 0;
+      const lopeWave = lopeAmt > 0 ? 1 + lopeAmt * 0.28 * Math.sin(this.crankDeg * 0.01745 * 2) : 1;
+
       if (activeComb) {
         for (let i = 0; i < this.unitCount; i++) {
           const st = this.cylStatuses[i];
-          if (st === 3) continue; // Thrown rod -> dead cylinder skip!
+          if (st === 3) continue;
 
           const phase = this.firingPhases[i] || 0;
           let d = this.crankDeg - phase;
           if (d < 0) d += cycleDeg;
 
-          // Update subtle cycle-to-cycle combustion jitter once per cycle
           const strokeId = Math.floor((this.crankDeg + 1) / cycleDeg);
           if (this.prevStrokeIndex[i] !== strokeId && d < 12) {
             this.prevStrokeIndex[i] = strokeId;
-            this.cylJitter[i] = 0.94 + Math.abs(this.nextRand()) * 0.12;
+            this.cylJitter[i] = 0.93 + Math.abs(this.nextRand()) * 0.14;
+            if (this.isDirectInjection && this.running) {
+              this.diTickEnv = Math.max(this.diTickEnv, 0.24);
+            }
             if (st === 1 || (this.rodKnockLevel > 0.16 && i === 0)) {
-              this.knockEnv = Math.max(this.knockEnv, 0.35 + this.rodKnockLevel * 0.75);
+              this.knockEnv = Math.max(this.knockEnv, 0.35 + this.rodKnockLevel * 0.78);
             }
           }
 
           let pulse = 0;
 
-          // 1. Exhaust blowdown combustion impulse
           if (d < blowdownDeg) {
             const u = d / blowdownDeg;
             const statusScale = st === 2 ? 0.34 : st === 1 ? 0.88 : 1.0;
 
-            // Organic asymmetric combustion pressure wave
-            const thump = Math.sin(Math.PI * Math.pow(u, 0.55)) * Math.exp(-2.6 * u);
+            // RPM-morphed combustion pressure curve: deep low-RPM thump -> tight high-RPM harmonic howl
+            const decayRate = 2.25 + rpmMorph * 1.95;
+            const thump = Math.sin(Math.PI * Math.pow(u, 0.54)) * Math.exp(-decayRate * u);
+            const harmonicFreq = 2.8 + rpmMorph * 2.4;
             const valveCrack =
-              Math.sin(Math.PI * 3.2 * u) *
-              Math.exp(-6.8 * u) *
-              (0.24 + 0.65 * thr);
-            const turbNoise = this.nextRand() * Math.exp(-4.2 * u) * (0.14 + 0.34 * thr);
+              Math.sin(Math.PI * harmonicFreq * u) *
+              Math.exp(-(6.0 + rpmMorph * 2.5) * u) *
+              (0.24 + 0.68 * thr + 0.25 * rpmMorph);
+            const turbNoise = this.nextRand() * Math.exp(-4.2 * u) * (0.14 + 0.36 * thr);
 
             pulse =
-              (thump * 1.18 + valveCrack * 0.45 + turbNoise) *
+              (thump * 1.18 + valveCrack * 0.48 + turbNoise) *
               firingPower *
               statusScale *
-              this.cylJitter[i];
+              this.cylJitter[i] *
+              lopeWave;
 
-            // Bridge/Peripheral port rotary low-RPM "brap-brap" overlap pulse
             if (this.isRotary && this.portingStyle >= 2 && rpm < 2800 && u < 0.45) {
               const brapGate = 1 - Math.max(0, (rpm - 1400) / 1400);
               const overlap = Math.sin(u * Math.PI * 5) * Math.exp(-5 * u) * brapGate;
-              pulse *= 0.85 + 0.55 * overlap;
+              pulse *= 0.85 + 0.58 * overlap;
             }
           }
 
-          // 2. Intake stroke induction bark
           let di = this.crankDeg - (phase + intakeStartDeg);
           di = ((di % cycleDeg) + cycleDeg) % cycleDeg;
           if (di < intakeLenDeg && !this.cranking) {
             const ui = di / intakeLenDeg;
-            const suckWave = Math.sin(Math.PI * ui) * Math.exp(-1.8 * ui);
+            const suckWave = Math.sin(Math.PI * ui) * Math.exp(-1.7 * ui);
             const airRush = this.nextRand() * Math.sin(Math.PI * ui);
             intakeSample +=
-              (suckWave * 0.32 + airRush * 0.24) *
-              (0.12 + 0.88 * thr) *
+              (suckWave * 0.34 + airRush * 0.28) *
+              (0.14 + 0.86 * thr) *
               this.itbIntakeGain;
           }
 
-          // 3. Inject exhaust pulse into per-bank delayed propagation buffer
           const delay = this.runnerDelays[i] || 16;
           const targetIdx = (this.writeIdx + delay) & mask;
           const bank = this.bankIndices[i] || 0;
@@ -244,54 +271,60 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
           }
         }
 
-        // Subtle mechanical valvetrain / timing chain whir
-        const rpmNorm = Math.min(1.3, rpm / 8000);
-        const floatJitter = this.valveFloat ? Math.abs(this.nextRand()) * 0.28 : 0;
+        const floatJitter = this.valveFloat ? Math.abs(this.nextRand()) * 0.32 : 0;
         mechSample =
           this.nextRand() *
-          (0.035 + rpmNorm * 0.085 + floatJitter) *
+          (0.035 + rpmMorph * 0.095 + floatJitter) *
           this.mechanicalGain;
 
-        // Metallic rod knock clatter
+        if (this.diTickEnv > 0.004) {
+          mechSample += Math.sin(this.diTickEnv * 65) * this.diTickEnv * 0.16;
+          this.diTickEnv *= 0.94;
+        }
+
         if (this.knockEnv > 0.004) {
-          mechSample += Math.sin(this.knockEnv * 45) * this.knockEnv * 0.38;
+          mechSample += Math.sin(this.knockEnv * 45) * this.knockEnv * 0.42;
           this.knockEnv *= 0.992;
         }
       }
 
-      // Overrun decel burble / crackle & anti-lag pops injected into exhaust waveguide
+      // Cooling fan aero hum
+      if (fanActivity > 0.05 && !this.seized) {
+        this.fanLp += (this.nextRand() * 0.08 * fanActivity - this.fanLp) * 0.03;
+        mechSample += this.fanLp;
+      }
+
+      // Overrun decel burble / crackle & anti-lag pops
       if (
         this.running &&
         !this.seized &&
         ((thr < 0.14 && rpm > 2500) || this.antiLag || this.revLimiterCut)
       ) {
         const popChance = this.revLimiterCut
-          ? 0.0045
+          ? 0.0048
           : this.antiLag
-            ? 0.0028
-            : (1 - totalDamp) * 0.00075;
+            ? 0.0032
+            : (1 - totalDamp) * 0.00085;
         if (Math.abs(this.nextRand()) > 1 - popChance) {
-          this.popEnv = 0.55 + Math.abs(this.nextRand()) * 0.65;
+          this.popEnv = 0.58 + Math.abs(this.nextRand()) * 0.68;
         }
       }
       let popSample = 0;
       if (this.popEnv > 0.005) {
         this.popFreqPhase += 0.11;
         popSample =
-          (this.nextRand() * 0.7 + Math.sin(this.popFreqPhase) * 0.45) *
+          (this.nextRand() * 0.72 + Math.sin(this.popFreqPhase) * 0.46) *
           this.popEnv *
-          (1.1 - totalDamp * 0.65);
+          (1.12 - totalDamp * 0.65);
         this.popEnv *= 0.986;
       }
 
-      // Read delayed bank outputs & clear slot
       const rawBankL = this.bankL[this.writeIdx] * unitScale + popSample;
       const rawBankR = this.bankR[this.writeIdx] * unitScale + popSample;
       this.bankL[this.writeIdx] = 0;
       this.bankR[this.writeIdx] = 0;
       this.writeIdx = (this.writeIdx + 1) & mask;
 
-      // 1D Dual-Tap Exhaust Waveguide Resonator
       const r1Idx = (this.wgIdx - this.pipeDelay1) & mask;
       const r2Idx = (this.wgIdx - this.pipeDelay2) & mask;
 
@@ -305,20 +338,24 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
       const wg2OutL = wg1OutL * 0.72 + this.lp2L * feedbackGain2;
       const wg2OutR = wg1OutR * 0.72 + this.lp2R * feedbackGain2;
 
-      const satDrive = 1.35 + (1 - totalDamp) * 1.45 + thr * 0.8;
+      const satDrive = 1.35 + (1 - totalDamp) * 1.45 + thr * 0.85;
       this.wg1L[this.wgIdx] = Math.tanh(wg1OutL * satDrive) * 0.78;
       this.wg1R[this.wgIdx] = Math.tanh(wg1OutR * satDrive) * 0.78;
       this.wg2L[this.wgIdx] = Math.tanh(wg2OutL * satDrive) * 0.78;
       this.wg2R[this.wgIdx] = Math.tanh(wg2OutR * satDrive) * 0.78;
       this.wgIdx = (this.wgIdx + 1) & mask;
 
-      // Filter intake induction layer smoothly
-      this.intakeLp += (intakeSample * unitScale - this.intakeLp) * (0.14 + thr * 0.25);
+      this.intakeLp += (intakeSample * unitScale - this.intakeLp) * (0.14 + thr * 0.28);
 
-      const mixL = wg2OutL * 0.62 + this.intakeLp * 0.42 + mechSample;
-      const mixR = wg2OutR * 0.62 + this.intakeLp * 0.42 + mechSample;
+      const mixL =
+        wg2OutL * 0.66 * this.curExhMix +
+        this.intakeLp * 0.48 * this.curIntMix +
+        mechSample * this.curMechMix;
+      const mixR =
+        wg2OutR * 0.66 * this.curExhMix +
+        this.intakeLp * 0.48 * this.curIntMix +
+        mechSample * this.curMechMix;
 
-      // DC blocker
       const outSampleL = mixL - this.dcPrevInL + 0.995 * this.dcPrevOutL;
       this.dcPrevInL = mixL;
       this.dcPrevOutL = outSampleL;

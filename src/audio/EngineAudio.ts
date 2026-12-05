@@ -1,9 +1,19 @@
 import type {
+  AudioMixerLevels,
   DerivedEngineSpecs,
   EngineConfig,
   TelemetryFrame,
 } from '../engine/types';
 import { ENGINE_WORKLET_CODE } from './engineWorklet';
+
+export const DEFAULT_MIXER_LEVELS: AudioMixerLevels = {
+  master: 0.62,
+  exhaust: 0.85,
+  intake: 0.75,
+  boost: 0.8,
+  mechanical: 0.65,
+  room: 0.55,
+};
 
 function createNoiseBuffer(ctx: AudioContext, seconds = 2.5): AudioBuffer {
   const len = Math.floor(ctx.sampleRate * seconds);
@@ -16,8 +26,7 @@ function createNoiseBuffer(ctx: AudioContext, seconds = 2.5): AudioBuffer {
 }
 
 function createDynoRoomImpulse(ctx: AudioContext): AudioBuffer {
-  // Synthesize a tight 0.22s stereo indoor concrete dyno-bay impulse response
-  const durationSec = 0.22;
+  const durationSec = 0.24;
   const len = Math.floor(ctx.sampleRate * durationSec);
   const buf = ctx.createBuffer(2, len, ctx.sampleRate);
   const L = buf.getChannelData(0);
@@ -25,16 +34,15 @@ function createDynoRoomImpulse(ctx: AudioContext): AudioBuffer {
 
   for (let i = 0; i < len; i++) {
     const t = i / len;
-    const decay = Math.exp(-t * 14.5);
+    const decay = Math.exp(-t * 14.0);
     L[i] = (Math.random() * 2 - 1) * decay;
     R[i] = (Math.random() * 2 - 1) * decay;
   }
-  // Distinct early concrete wall reflection spikes
-  const taps = [0.008, 0.017, 0.029, 0.043];
+  const taps = [0.008, 0.017, 0.029, 0.044, 0.062];
   for (let k = 0; k < taps.length; k++) {
     const idx = Math.min(len - 1, Math.floor(taps[k] * ctx.sampleRate));
-    L[idx] += (k % 2 === 0 ? 0.55 : -0.4) * Math.exp(-k * 0.55);
-    R[idx] += (k % 2 === 1 ? 0.55 : -0.4) * Math.exp(-k * 0.55);
+    L[idx] += (k % 2 === 0 ? 0.55 : -0.4) * Math.exp(-k * 0.5);
+    R[idx] += (k % 2 === 1 ? 0.55 : -0.4) * Math.exp(-k * 0.5);
   }
   return buf;
 }
@@ -55,24 +63,20 @@ export class EngineAudio {
   private masterGain: GainNode | null = null;
   private roomSendGain: GainNode | null = null;
 
-  // Worklet Engine Voice
   private workletNode: AudioWorkletNode | null = null;
   private workletReady = false;
   private workletLoading = false;
   private workletGain: GainNode | null = null;
   private lastConfigSignature = '';
 
-  // Exhaust Tone Shaping EQ Chain
   private chestBassEq: BiquadFilterNode | null = null;
   private headerRaspEq: BiquadFilterNode | null = null;
   private mufflerLowpass: BiquadFilterNode | null = null;
 
-  // Fallback Oscillator Voice (only if AudioWorklet fails)
   private fallbackOsc: OscillatorNode | null = null;
   private fallbackSub: OscillatorNode | null = null;
   private fallbackGain: GainNode | null = null;
 
-  // Forced Induction Voices
   private turboWhistleOsc: OscillatorNode | null = null;
   private turboWhistleGain: GainNode | null = null;
   private turboNoiseFilter: BiquadFilterNode | null = null;
@@ -84,14 +88,14 @@ export class EngineAudio {
   private scOsc2: OscillatorNode | null = null;
   private scGain: GainNode | null = null;
 
-  // Starter motor voice
   private starterOsc: OscillatorNode | null = null;
   private starterGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
-  private volume = 0.55;
+  private mixer: AudioMixerLevels = { ...DEFAULT_MIXER_LEVELS };
   private unlocked = false;
+  private coolTickTimer = 0;
 
   public isUnlocked(): boolean {
     return this.unlocked;
@@ -102,7 +106,11 @@ export class EngineAudio {
   }
 
   public getVolume(): number {
-    return this.volume;
+    return this.mixer.master;
+  }
+
+  public getMixer(): AudioMixerLevels {
+    return { ...this.mixer };
   }
 
   public setMuted(muted: boolean): void {
@@ -111,14 +119,37 @@ export class EngineAudio {
   }
 
   public setVolume(vol: number): void {
-    this.volume = Math.max(0, Math.min(1, vol));
+    this.mixer.master = Math.max(0, Math.min(1, vol));
     this.applyMasterGain();
+  }
+
+  public setMixer(partial: Partial<AudioMixerLevels>): void {
+    for (const key of Object.keys(partial) as Array<keyof AudioMixerLevels>) {
+      const val = partial[key];
+      if (typeof val === 'number') {
+        this.mixer[key] = Math.max(0, Math.min(1.5, val));
+      }
+    }
+    this.applyMasterGain();
+    this.applyRoomGain();
+  }
+
+  public resetMixer(): AudioMixerLevels {
+    this.mixer = { ...DEFAULT_MIXER_LEVELS };
+    this.applyMasterGain();
+    this.applyRoomGain();
+    return this.getMixer();
   }
 
   private applyMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
-    const target = this.muted ? 0 : this.volume * 0.72;
+    const target = this.muted ? 0 : this.mixer.master * 0.78;
     this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.04);
+  }
+
+  private applyRoomGain(): void {
+    if (!this.ctx || !this.roomSendGain) return;
+    this.roomSendGain.gain.setTargetAtTime(this.mixer.room * 0.34, this.ctx.currentTime, 0.04);
   }
 
   public async unlock(): Promise<boolean> {
@@ -148,6 +179,7 @@ export class EngineAudio {
 
     this.unlocked = this.ctx.state === 'running';
     this.applyMasterGain();
+    this.applyRoomGain();
     return this.unlocked;
   }
 
@@ -167,13 +199,12 @@ export class EngineAudio {
             outputChannelCount: [2],
           });
           this.workletGain = this.ctx.createGain();
-          this.workletGain.gain.value = 0.85;
+          this.workletGain.gain.value = 0.88;
           node.connect(this.workletGain).connect(this.chestBassEq);
           this.workletNode = node;
           this.workletReady = true;
           this.lastConfigSignature = '';
 
-          // Silence fallback oscillator once worklet is live
           if (this.fallbackGain) {
             this.fallbackGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
           }
@@ -195,7 +226,7 @@ export class EngineAudio {
     this.noiseBuffer = createNoiseBuffer(ctx, 2.5);
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : this.volume * 0.72;
+    this.masterGain.gain.value = this.muted ? 0 : this.mixer.master * 0.78;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -10;
@@ -207,14 +238,12 @@ export class EngineAudio {
     this.masterGain.connect(compressor);
     compressor.connect(ctx.destination);
 
-    // Stereo Dyno-Cell Room Convolver
     const convolver = ctx.createConvolver();
     convolver.buffer = createDynoRoomImpulse(ctx);
     this.roomSendGain = ctx.createGain();
-    this.roomSendGain.gain.value = 0.18;
+    this.roomSendGain.gain.value = this.mixer.room * 0.34;
     this.roomSendGain.connect(convolver).connect(this.masterGain);
 
-    // Exhaust EQ & Dynamic Lowpass Chain
     this.chestBassEq = ctx.createBiquadFilter();
     this.chestBassEq.type = 'lowshelf';
     this.chestBassEq.frequency.value = 95;
@@ -237,7 +266,6 @@ export class EngineAudio {
       .connect(this.masterGain);
     this.mufflerLowpass.connect(this.roomSendGain);
 
-    // Fallback oscillator bank (active only before/without AudioWorklet)
     this.fallbackOsc = ctx.createOscillator();
     this.fallbackOsc.type = 'sawtooth';
     this.fallbackSub = ctx.createOscillator();
@@ -252,7 +280,6 @@ export class EngineAudio {
     this.fallbackOsc.start();
     this.fallbackSub.start();
 
-    // Turbocharger Spool Whistle & Aero Compressor Flow
     this.turboWhistleOsc = ctx.createOscillator();
     this.turboWhistleOsc.type = 'sine';
     this.turboWhistleGain = ctx.createGain();
@@ -272,7 +299,6 @@ export class EngineAudio {
     turboNoiseSrc.connect(this.turboNoiseFilter).connect(this.turboNoiseGain).connect(this.masterGain);
     turboNoiseSrc.start();
 
-    // External Wastegate Screamer Pipe voice
     const screamerSrc = ctx.createBufferSource();
     screamerSrc.buffer = this.noiseBuffer;
     screamerSrc.loop = true;
@@ -286,7 +312,6 @@ export class EngineAudio {
     this.screamerGain.connect(this.roomSendGain);
     screamerSrc.start();
 
-    // Supercharger Dual-Harmonic Rotor Whine
     this.scOsc1 = ctx.createOscillator();
     this.scOsc1.type = 'sawtooth';
     this.scOsc2 = ctx.createOscillator();
@@ -304,7 +329,6 @@ export class EngineAudio {
     this.scOsc1.start();
     this.scOsc2.start();
 
-    // Starter Motor Crank
     this.starterOsc = ctx.createOscillator();
     this.starterOsc.type = 'sawtooth';
     this.starterOsc.frequency.value = 88;
@@ -325,6 +349,9 @@ export class EngineAudio {
       v: config.architecture.vAngleDeg,
       b: config.architecture.boreMm,
       rp: config.valvetrain.rotaryPorting,
+      cp2: config.valvetrain.camProfile,
+      ht2: config.valvetrain.headType,
+      fs: config.ecu.fuelSystem,
       im: config.induction.intakeManifold,
       ht: config.exhaust.headerType,
       pd: config.exhaust.pipeDiameterIn,
@@ -343,7 +370,6 @@ export class EngineAudio {
     const runnerDelaysSamples = specs.cylinders.map((c) => {
       const base = isLong ? 28 : 14;
       const zSpread = Math.round(Math.abs(c.zOffset) * 28);
-      // UEL headers intentionally offset one bank by ~2.7ms for Boxer pulse
       const bankOffset = isUel && c.bankIndex % 2 === 1 ? Math.round(sr * 0.0027) : 0;
       return base + zSpread + bankOffset;
     });
@@ -373,6 +399,13 @@ export class EngineAudio {
             ? 1
             : 0;
 
+    const camLopeFactor =
+      config.valvetrain.camProfile === 'race_high_lift'
+        ? 0.9
+        : config.valvetrain.camProfile === 'sport'
+          ? 0.48
+          : 0.12;
+
     const pipeDelay1 = Math.round(
       (isLong ? 98 : 62) * (sr / 48000) * (1 + specs.displacementL * 0.04)
     );
@@ -384,10 +417,10 @@ export class EngineAudio {
 
     const itbIntakeGain =
       config.induction.intakeManifold === 'itb'
-        ? 0.95
+        ? 1.0
         : config.induction.intakeManifold === 'plenum_short'
-          ? 0.6
-          : 0.38;
+          ? 0.64
+          : 0.4;
 
     this.workletNode.port.postMessage({
       type: 'config',
@@ -402,21 +435,29 @@ export class EngineAudio {
       pipeDelay1,
       pipeDelay2,
       itbIntakeGain,
-      mechanicalGain: config.valvetrain.headType === 'ohv_pushrod' ? 0.16 : 0.12,
+      mechanicalGain: config.valvetrain.headType === 'ohv_pushrod' ? 0.17 : 0.13,
       hasResonator: config.exhaust.resonator === 'helmholtz_resonator',
       hasDualBankWidth: specs.bankCount > 1,
+      isDirectInjection: config.ecu.fuelSystem === 'direct_injection',
+      camLopeFactor,
     });
   }
 
   public update(
     config: EngineConfig,
     specs: DerivedEngineSpecs,
-    t: TelemetryFrame
+    t: TelemetryFrame,
+    dtSec = 0.016,
+    spatial: { exhaustBias: number; intakeBias: number } = { exhaustBias: 1, intakeBias: 1 }
   ): void {
     if (!this.ctx || !this.unlocked || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
-    // 1. Update Worklet or Fallback Voice
+    const exhaustMix = this.mixer.exhaust * spatial.exhaustBias;
+    const intakeMix = this.mixer.intake * spatial.intakeBias;
+    const boostMix = this.mixer.boost * (0.75 + 0.35 * spatial.intakeBias);
+    const mechMix = this.mixer.mechanical * spatial.intakeBias;
+
     if (this.workletReady && this.workletNode) {
       this.syncWorkletConfig(config, specs);
       const cylCodes = t.cylinderStatuses.map((st) =>
@@ -434,7 +475,10 @@ export class EngineAudio {
         throttle: t.throttle,
         load: Math.min(1, Math.max(0, t.indicatedTorqueNm / Math.max(120, specs.displacementL * 180))),
         boostPsi: t.boostPsi,
-        afr: t.afr,
+        exhaustMix,
+        intakeMix,
+        mechMix,
+        coolantTempC: t.coolantTempC,
         running: t.running,
         cranking: t.cranking,
         seized: t.seized,
@@ -448,11 +492,10 @@ export class EngineAudio {
       const firesPerSec = Math.max(4, (t.rpm / 60) * specs.firesPerRev);
       this.fallbackOsc.frequency.setTargetAtTime(Math.max(18, firesPerSec), now, 0.015);
       this.fallbackSub.frequency.setTargetAtTime(Math.max(16, firesPerSec * 0.5), now, 0.015);
-      const amp = t.running && !t.seized ? 0.14 + t.throttle * 0.25 : 0;
+      const amp = t.running && !t.seized ? (0.14 + t.throttle * 0.25) * exhaustMix : 0;
       this.fallbackGain.gain.setTargetAtTime(amp, now, 0.02);
     }
 
-    // 2. Dynamic Exhaust Filter & EQ Shaping
     const mufCut =
       config.exhaust.muffler === 'chambered_quiet'
         ? 520
@@ -490,36 +533,35 @@ export class EngineAudio {
       0.04
     );
 
-    // 3. Turbocharger Spool Whistle, Aero Rush & External Screamer Pipe
+    // Turbocharger Spool, Aero Flow & External Screamer Pipe
     if (specs.hasTurbo && t.turboRpm > 10000 && !t.seized) {
       const turboNorm = Math.min(1, t.turboRpm / 165000);
       this.turboWhistleOsc?.frequency.setTargetAtTime(1750 + turboNorm * 6200, now, 0.03);
       this.turboWhistleGain?.gain.setTargetAtTime(
-        Math.pow(turboNorm, 1.45) * 0.052,
+        Math.pow(turboNorm, 1.45) * 0.055 * boostMix,
         now,
         0.04
       );
       this.turboNoiseFilter?.frequency.setTargetAtTime(1800 + turboNorm * 3800, now, 0.04);
       this.turboNoiseGain?.gain.setTargetAtTime(
-        Math.pow(turboNorm, 1.2) * (0.045 + t.throttle * 0.11),
+        Math.pow(turboNorm, 1.2) * (0.045 + t.throttle * 0.115) * boostMix,
         now,
         0.04
       );
 
-      // Screamer pipe opens loudly when boost hits wastegate target
       const nearTarget =
         config.induction.turbo.wastegateType === 'external_screamer' &&
         t.turboBoostPsi >= config.induction.turbo.wastegateTargetPsi * 0.88 &&
         t.throttle > 0.55;
       this.screamerFilter?.frequency.setTargetAtTime(750 + t.rpm * 0.08, now, 0.03);
-      this.screamerGain?.gain.setTargetAtTime(nearTarget ? 0.15 : 0, now, 0.04);
+      this.screamerGain?.gain.setTargetAtTime(nearTarget ? 0.15 * exhaustMix : 0, now, 0.04);
     } else {
       this.turboWhistleGain?.gain.setTargetAtTime(0, now, 0.05);
       this.turboNoiseGain?.gain.setTargetAtTime(0, now, 0.05);
       this.screamerGain?.gain.setTargetAtTime(0, now, 0.04);
     }
 
-    // 4. Supercharger Dual-Harmonic Whine
+    // Supercharger Whine
     if (specs.hasSupercharger && t.superchargerRpm > 700 && !t.seized) {
       const scNorm = Math.min(1.15, t.superchargerRpm / 18000);
       const isTwinScrew =
@@ -530,7 +572,7 @@ export class EngineAudio {
       this.scOsc1?.frequency.setTargetAtTime(scBaseFreq, now, 0.02);
       this.scOsc2?.frequency.setTargetAtTime(scBaseFreq * 2.0, now, 0.02);
       this.scGain?.gain.setTargetAtTime(
-        (0.018 + scNorm * 0.072) * (0.28 + 0.72 * t.throttle),
+        (0.018 + scNorm * 0.075) * (0.28 + 0.72 * t.throttle) * boostMix,
         now,
         0.03
       );
@@ -538,29 +580,91 @@ export class EngineAudio {
       this.scGain?.gain.setTargetAtTime(0, now, 0.04);
     }
 
-    // 5. Starter Motor Crank
+    // Starter Motor Crank
     if (t.cranking && !t.seized) {
       const pulse = 0.65 + 0.35 * Math.sin(t.crankAngleRad * specs.firesPerRev);
       this.starterOsc?.frequency.setTargetAtTime(82 + pulse * 28, now, 0.015);
-      this.starterGain?.gain.setTargetAtTime(0.15 * pulse, now, 0.015);
+      this.starterGain?.gain.setTargetAtTime(0.15 * pulse * mechMix, now, 0.015);
     } else {
       this.starterGain?.gain.setTargetAtTime(0, now, 0.03);
     }
 
-    // 6. One-Shot Acoustic Events
-    if (t.backfirePulse > 0.15) this.triggerBackfirePop(t.backfirePulse);
-    if (t.bovWhooshPulse > 0.15) this.triggerBovWhoosh(t.bovWhooshPulse);
-    if (t.surgeFlutterPulse > 0.15) this.triggerSurgeFlutter(t.surgeFlutterPulse);
-    if (t.knockPingPulse > 0.15) this.triggerKnockPing(t.knockPingPulse);
+    // Post-Shutoff Hot Exhaust Cooling Ticks ("tink... tick")
+    if (!t.running && t.egtC > 220) {
+      this.coolTickTimer -= dtSec;
+      if (this.coolTickTimer <= 0) {
+        const heatFactor = Math.min(1, (t.egtC - 200) / 500);
+        this.coolTickTimer = (0.35 + Math.random() * 0.9) / Math.max(0.25, heatFactor);
+        this.triggerCoolingTick(heatFactor * mechMix);
+      }
+    }
+
+    // One-Shot Event SFX
+    if (t.backfirePulse > 0.15) this.triggerBackfirePop(t.backfirePulse * exhaustMix);
+    if (t.shiftBurpPulse > 0.15) this.triggerShiftBurp(t.shiftBurpPulse * exhaustMix);
+    if (t.bovWhooshPulse > 0.15) this.triggerBovWhoosh(t.bovWhooshPulse * boostMix);
+    if (t.surgeFlutterPulse > 0.15) this.triggerSurgeFlutter(t.surgeFlutterPulse * boostMix);
+    if (t.beltChirpPulse > 0.15) this.triggerBeltChirp(t.beltChirpPulse * mechMix);
+    if (t.knockPingPulse > 0.15) this.triggerKnockPing(t.knockPingPulse * mechMix);
     if (t.catastrophicCrunchPulse > 0.2) this.triggerSeizureCrunch(t.catastrophicCrunchPulse);
     if (t.starterClunkPulse > 0.2) this.triggerStarterStallClunk();
+  }
+
+  private triggerCoolingTick(intensity: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(2800 + Math.random() * 2400, now);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.055 * intensity, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.025);
+    osc.connect(gain).connect(this.masterGain);
+    if (this.roomSendGain) gain.connect(this.roomSendGain);
+    osc.start(now);
+    osc.stop(now + 0.03);
+  }
+
+  private triggerShiftBurp(intensity: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const start = now + i * 0.036;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(220 - i * 45, start);
+      filter.Q.value = 1.3;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.32 * intensity * (1 - i * 0.3), start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.065);
+      src.connect(filter).connect(gain).connect(this.masterGain);
+      if (this.roomSendGain) gain.connect(this.roomSendGain);
+      src.start(start);
+      src.stop(start + 0.07);
+    }
+  }
+
+  private triggerBeltChirp(intensity: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(3250, now);
+    osc.frequency.exponentialRampToValueAtTime(2600, now + 0.08);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.08 * intensity, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(gain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.095);
   }
 
   private triggerBackfirePop(intensity: number): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
 
-    // Low chest thump
     const thump = this.ctx.createOscillator();
     thump.type = 'sine';
     thump.frequency.setValueAtTime(145, now);
@@ -573,7 +677,6 @@ export class EngineAudio {
     thump.start(now);
     thump.stop(now + 0.12);
 
-    // Sharp exhaust crack
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();

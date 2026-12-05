@@ -8,12 +8,14 @@ import { TopBar } from './components/TopBar';
 import { EngineSimulator } from './engine/physics/EngineSimulator';
 import { getPresetById } from './engine/presets';
 import type {
+  AudioMixerLevels,
   CameraPreset,
   CutawayMode,
   DynoRun,
   EngineConfig,
   EngineDamageState,
   FaultInjectionState,
+  GraphicsQuality,
   SimControls,
   TelemetryFrame,
 } from './engine/types';
@@ -47,12 +49,14 @@ export const App: React.FC = () => {
   );
 
   const [cutawayMode, setCutawayMode] = useState<CutawayMode>('xray');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('high');
+  const [flowVisible, setFlowVisible] = useState(false);
   const [builderOpen, setBuilderOpen] = useState(true);
   const [telemetryOpen, setTelemetryOpen] = useState(true);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [audioMuted, setAudioMuted] = useState(false);
-  const [audioVolume, setAudioVolume] = useState(0.55);
+  const [audioMixer, setAudioMixer] = useState<AudioMixerLevels>(() => audioRef.current!.getMixer());
 
   const keyThrottleHeldRef = useRef(false);
   const throttleSourceRef = useRef<'keyboard' | 'slider'>('slider');
@@ -99,7 +103,13 @@ export const App: React.FC = () => {
 
       const frame = sim.step(dtSec);
       vp.renderFrame(frame, dtSec);
-      audioRef.current?.update(sim.getConfig(), sim.getSpecs(), frame);
+      audioRef.current?.update(
+        sim.getConfig(),
+        sim.getSpecs(),
+        frame,
+        dtSec,
+        vp.getCameraSpatialMic()
+      );
 
       uiSyncAccum += dtSec;
       if (uiSyncAccum >= 0.04) {
@@ -158,23 +168,38 @@ export const App: React.FC = () => {
     viewportRef.current?.setCameraPreset(preset);
   }, []);
 
-  const handleChangeAudioVolume = useCallback(
-    async (vol: number) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      if (!audio.isUnlocked()) {
-        const ok = await audio.unlock();
-        setAudioUnlocked(ok);
-      }
-      audio.setVolume(vol);
-      setAudioVolume(vol);
-      if (vol > 0 && audio.isMuted()) {
-        audio.setMuted(false);
-        setAudioMuted(false);
-      }
-    },
-    []
-  );
+  const handleSetGraphicsQuality = useCallback((q: GraphicsQuality) => {
+    setGraphicsQuality(q);
+    viewportRef.current?.setGraphicsQuality(q);
+  }, []);
+
+  const handleToggleFlow = useCallback(() => {
+    setFlowVisible((prev) => {
+      const next = !prev;
+      viewportRef.current?.setFlowVisible(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeMixer = useCallback(async (partial: Partial<AudioMixerLevels>) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!audio.isUnlocked()) {
+      const ok = await audio.unlock();
+      setAudioUnlocked(ok);
+    }
+    audio.setMixer(partial);
+    setAudioMixer(audio.getMixer());
+    if ((partial.master ?? 1) > 0 && audio.isMuted()) {
+      audio.setMuted(false);
+      setAudioMuted(false);
+    }
+  }, []);
+
+  const handleResetMixer = useCallback(() => {
+    if (!audioRef.current) return;
+    setAudioMixer(audioRef.current.resetMixer());
+  }, []);
 
   const handleToggleAudio = useCallback(async () => {
     const audio = audioRef.current;
@@ -255,6 +280,8 @@ export const App: React.FC = () => {
           viewportRef.current?.setCutawayMode(next);
           return next;
         });
+      } else if (key === 'f') {
+        handleToggleFlow();
       } else if (key >= '1' && key <= '6') {
         sim.setControls({ gear: Number(key) });
       } else if (key === '0' || key === 'n') {
@@ -284,7 +311,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [saveModalOpen, sim, unlockAudio]);
+  }, [handleToggleFlow, saveModalOpen, sim, unlockAudio]);
 
   return (
     <div
@@ -296,15 +323,20 @@ export const App: React.FC = () => {
         specs={specs}
         telemetry={telemetry}
         cutawayMode={cutawayMode}
+        graphicsQuality={graphicsQuality}
+        flowVisible={flowVisible}
         audioUnlocked={audioUnlocked}
         audioMuted={audioMuted}
-        audioVolume={audioVolume}
+        audioMixer={audioMixer}
         onSelectPreset={handleSelectPreset}
         onOpenSaveLoad={() => setSaveModalOpen(true)}
         onSetCutawayMode={handleSetCutaway}
         onSetCameraPreset={handleSetCameraPreset}
+        onSetGraphicsQuality={handleSetGraphicsQuality}
+        onToggleFlow={handleToggleFlow}
         onToggleAudio={() => void handleToggleAudio()}
-        onChangeAudioVolume={(vol) => void handleChangeAudioVolume(vol)}
+        onChangeMixer={(partial) => void handleChangeMixer(partial)}
+        onResetMixer={handleResetMixer}
       />
 
       {/* Main Workspace: Fullscreen 3D Dyno Cell flanked by Collapsible Drawers */}

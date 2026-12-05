@@ -236,4 +236,26 @@ describe('EngineSimulator Physics & Failure Verification', () => {
     }
     expect(sawBov).toBe(true);
   });
+
+  it('triggers shift burp pulse on gearbox upshift under throttle and supercharger belt chirp', () => {
+    const sim = new EngineSimulator(getPresetById('v8-sc'));
+    sim.setControls({ mode: 'gearbox', gear: 1, clutch: 1, throttle: 0.9 });
+    stepSeconds(sim, 2.2);
+
+    // Upshift 1 -> 2 under load
+    sim.setControls({ gear: 2 });
+    const shiftFrame = sim.step(1 / 60);
+    expect(shiftFrame.shiftBurpPulse).toBeGreaterThan(0.5);
+
+    // Snap supercharger throttle rapidly from 0 to 1
+    sim.setControls({ mode: 'dyno', throttle: 0 });
+    stepSeconds(sim, 0.4);
+    sim.setControls({ throttle: 1.0 });
+    let sawChirp = false;
+    for (let i = 0; i < 15; i++) {
+      const f = sim.step(1 / 60);
+      if (f.beltChirpPulse > 0.2) sawChirp = true;
+    }
+    expect(sawChirp).toBe(true);
+  });
 });
