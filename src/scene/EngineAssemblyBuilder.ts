@@ -228,11 +228,8 @@ export function buildEngineAssembly(
   drumMesh.castShadow = true;
   standGroup.add(drumMesh);
 
-  // Performance Red Dyno Load Caliper hugged onto the brake drum rim
-  const caliperBody = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.075, 0.11, 0.13)),
-    pal.dynoCaliperRed
-  );
+  // Performance Red Monoblock Dyno Load Caliper hugged onto the brake drum rim (Forma CAD)
+  const caliperBody = createKitMesh(kit, 'dyno_caliper', pal.dynoCaliperRed, 0.082, 0.125, 0.14);
   caliperBody.position.set(drumRadius * 0.84, drumRadius * 0.42, drumZ);
   caliperBody.rotation.z = -0.45;
   caliperBody.castShadow = true;
@@ -242,7 +239,7 @@ export function buildEngineAssembly(
     trackGeo(new THREE.PlaneGeometry(0.088, 0.026)),
     pal.caliperBadgeMat
   );
-  caliperFace.position.set(drumRadius * 0.84 + 0.039, drumRadius * 0.42 + 0.01, drumZ);
+  caliperFace.position.set(drumRadius * 0.84 + 0.043, drumRadius * 0.42 + 0.01, drumZ);
   caliperFace.rotation.y = Math.PI / 2;
   standGroup.add(caliperFace);
 
@@ -265,7 +262,6 @@ export function buildEngineAssembly(
   const railSpanZ = drumZ + 0.16 - frontRailZ;
   const railCenterZ = (drumZ + 0.16 + frontRailZ) * 0.5;
   const railGeo = trackGeo(new THREE.BoxGeometry(0.055, 0.048, railSpanZ));
-  const footGeo = trackGeo(new THREE.BoxGeometry(0.12, 0.016, 0.12));
   for (const sx of [-standRailX, standRailX]) {
     const rail = new THREE.Mesh(railGeo, pal.dynoFrame);
     rail.position.set(sx, DYNO_FLOOR_Y + 0.024, railCenterZ);
@@ -273,8 +269,8 @@ export function buildEngineAssembly(
     standGroup.add(rail);
 
     for (const fz of [frontRailZ + 0.06, midZ, drumZ + 0.1]) {
-      const foot = new THREE.Mesh(footGeo, pal.steelDarkForged);
-      foot.position.set(sx, DYNO_FLOOR_Y + 0.008, fz);
+      const foot = createKitMesh(kit, 'dyno_stand_foot', pal.steelDarkForged, 0.125, 0.042, 0.125);
+      foot.position.set(sx, DYNO_FLOOR_Y + 0.021, fz);
       standGroup.add(foot);
     }
   }
@@ -293,7 +289,6 @@ export function buildEngineAssembly(
   const mountBlockX = specs.isRotary ? boreM * 1.15 : Math.max(0.11, boreM * 0.72);
   const isoGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.032, 12));
   isoGeo.rotateZ(Math.PI / 2);
-  const bracketGeo = trackGeo(new THREE.BoxGeometry(0.065, 0.045, 0.08));
   for (const sx of [-1, 1]) {
     for (const mz of [midZ - 0.16, midZ + 0.18]) {
       const basePt = new THREE.Vector3(sx * standRailX, DYNO_FLOOR_Y + 0.045, mz);
@@ -310,8 +305,10 @@ export function buildEngineAssembly(
       iso.position.copy(topPt);
       standGroup.add(iso);
 
-      const arm = new THREE.Mesh(bracketGeo, pal.head);
-      arm.position.set(sx * (mountBlockX - 0.035), mountBlockY, mz);
+      const arm = createKitMesh(kit, 'engine_mount_bracket', pal.head, 0.085, 0.055, 0.09);
+      arm.position.set(sx * (mountBlockX - 0.03), mountBlockY, mz);
+      if (sx < 0) arm.rotation.y = Math.PI;
+      arm.castShadow = true;
       blockGroup.add(arm);
     }
   }
@@ -346,6 +343,16 @@ export function buildEngineAssembly(
   let headSeamPos = new THREE.Vector3(0, 0.24, midZ);
   let oilGalleryPos = new THREE.Vector3(0.12, 0.04, midZ);
   let oilPanReturnPos = new THREE.Vector3(0.12, -0.14, midZ);
+
+  // --- Cast Rear Bellhousing Adapter (Forma CAD) ---
+  const bellWidth = Math.max(0.24, boreM * 2.2);
+  const bellHousing = createKitMesh(kit, 'bellhousing_adapter', pal.block, bellWidth, bellWidth, 0.095);
+  bellHousing.position.set(0, 0, rearZ - 0.015);
+  bellHousing.castShadow = true;
+  bellHousing.receiveShadow = true;
+  blockGroup.add(bellHousing);
+  blockMeshes.push(bellHousing);
+  cutawayFrontMeshes.push(bellHousing);
 
   if (specs.isRotary) {
     // =========================================================================
@@ -567,7 +574,7 @@ export function buildEngineAssembly(
       fuelRail.position.set(intakeLocalX * 0.85, deckHeight + headHeight * 0.9, bankCenterZ);
       bankHeadGroup.add(fuelRail);
 
-      const fpr = createKitMesh(kit, 'wastegate_bov', pal.anodizedAmber, 0.03, 0.032, 0.03);
+      const fpr = createKitMesh(kit, 'fuel_regulator', pal.anodizedAmber, 0.034, 0.036, 0.034);
       fpr.position.set(intakeLocalX * 0.88, deckHeight + headHeight * 0.96, minBankZ + 0.02);
       bankHeadGroup.add(fpr);
 
@@ -579,9 +586,8 @@ export function buildEngineAssembly(
 
       // Machined Billet Oil Filler Cap on front valve cover bay (bank 0)
       if (bankIndex === 0) {
-        const capMesh = createKitMesh(kit, 'crank_pulley', pal.steelMachined, 0.038, 0.018, 0.038);
-        capMesh.rotation.x = Math.PI / 2;
-        capMesh.position.set(headW * 0.24, deckHeight + headHeight + 0.048, sortedZ[0]);
+        const capMesh = createKitMesh(kit, 'oil_filler_cap', pal.steelMachined, 0.038, 0.022, 0.038);
+        capMesh.position.set(headW * 0.24, deckHeight + headHeight + 0.05, sortedZ[0]);
         bankHeadGroup.add(capMesh);
       }
 
@@ -925,7 +931,17 @@ export function buildEngineAssembly(
       a.mesh.rotation.z = -crankAngleRad * a.mult;
     }
 
-    if (specs.isRotary) {
+    // --- Cast Rear Bellhousing Adapter (Forma CAD) ---
+  const bellWidth = Math.max(0.24, boreM * 2.2);
+  const bellHousing = createKitMesh(kit, 'bellhousing_adapter', pal.block, bellWidth, bellWidth, 0.095);
+  bellHousing.position.set(0, 0, rearZ - 0.015);
+  bellHousing.castShadow = true;
+  bellHousing.receiveShadow = true;
+  blockGroup.add(bellHousing);
+  blockMeshes.push(bellHousing);
+  cutawayFrontMeshes.push(bellHousing);
+
+  if (specs.isRotary) {
       const e = boreM * 0.174;
       for (const rh of rotaryHandles) {
         const status = statuses[rh.index] ?? 'intact';

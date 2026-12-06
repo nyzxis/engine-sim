@@ -17,8 +17,11 @@ export const FORMA_PART_NAMES = [
   'valve_cover_bay',
   'timing_cover',
   'oil_pan',
+  'bellhousing_adapter',
+  'oil_filler_cap',
   'coil_pack',
   'fuel_injector',
+  'fuel_regulator',
   'rotary_housing',
   'rotary_rotor',
   'rotary_plate',
@@ -26,26 +29,39 @@ export const FORMA_PART_NAMES = [
   'turbo_chra',
   'turbo_impeller',
   'air_filter_cone',
+  'air_filter_cap',
   'sc_blower_case',
   'sc_helical_rotor',
+  'sc_snout_drive',
   'wastegate_bov',
   'intercooler_core',
+  'intercooler_tanks',
   'intake_plenum',
+  'throttle_body',
   'velocity_stack',
   'exhaust_flange',
   'exhaust_canister',
   'exhaust_tip',
+  'exhaust_hanger_clamp',
   'muffler_akrapovic',
+  'muffler_akrapovic_tip',
   'muffler_hks',
+  'muffler_hks_tip',
   'muffler_tomei',
+  'muffler_tomei_tip',
   'muffler_yoshimura',
+  'muffler_yoshimura_tip',
   'muffler_borla',
+  'muffler_borla_tips',
   'muffler_oem',
   'crank_pulley',
   'accessory_starter',
   'accessory_alternator',
   'oil_filter',
   'dyno_brake_drum',
+  'dyno_caliper',
+  'dyno_stand_foot',
+  'engine_mount_bracket',
 ] as const;
 
 export type FormaPartName = (typeof FORMA_PART_NAMES)[number];
@@ -56,8 +72,10 @@ export interface FormaPartKit {
 
 let kitPromise: Promise<FormaPartKit> | null = null;
 
-function resolvePartKey(name: string): FormaPartName | null {
-  for (const partName of FORMA_PART_NAMES) {
+const PARTS_BY_DESC_LENGTH = [...FORMA_PART_NAMES].sort((a, b) => b.length - a.length);
+
+export function resolvePartKey(name: string): FormaPartName | null {
+  for (const partName of PARTS_BY_DESC_LENGTH) {
     if (name === partName || name.startsWith(`${partName}_`) || name.startsWith(`${partName}.`)) {
       return partName;
     }

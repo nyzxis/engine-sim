@@ -47,6 +47,8 @@ export interface MaterialPalette {
   siliconeCoupler: THREE.MeshStandardMaterial;
   coilPack: THREE.MeshStandardMaterial;
   scorchBreach: THREE.MeshStandardMaterial;
+  rubberCapBlack: THREE.MeshStandardMaterial;
+  castTankAlloy: THREE.MeshStandardMaterial;
   thermalMaterials: THREE.MeshStandardMaterial[];
   dispose: () => void;
 }
@@ -152,7 +154,14 @@ export function createMaterialPalette(
                   metalness: 0.34,
                 };
 
-  const valveCover = new THREE.MeshStandardMaterial(vcProps);
+  const valveCover =
+    valveCoverFinish === 'carbon_weave'
+      ? new THREE.MeshPhysicalMaterial({
+          ...vcProps,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.28,
+        })
+      : new THREE.MeshStandardMaterial(vcProps);
 
   const valveCoverXray = new THREE.MeshPhysicalMaterial({
     color: 0xf59e0b,
@@ -310,12 +319,14 @@ export function createMaterialPalette(
     metalness: 0.92,
   });
 
-  const mufflerCarbon = new THREE.MeshStandardMaterial({
+  const mufflerCarbon = new THREE.MeshPhysicalMaterial({
     map: textures.carbonAlbedo,
     bumpMap: textures.carbonBump,
     bumpScale: 0.003,
     roughness: 0.26,
     metalness: 0.34,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.28,
   });
 
   const mufflerStainless = new THREE.MeshStandardMaterial({
@@ -448,6 +459,20 @@ export function createMaterialPalette(
     emissiveIntensity: 0.35,
   });
 
+  const rubberCapBlack = new THREE.MeshStandardMaterial({
+    color: 0x15181e,
+    roughness: 0.85,
+    metalness: 0.04,
+  });
+
+  const castTankAlloy = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b2,
+    roughness: 0.34,
+    metalness: 0.84,
+    bumpMap: textures.castMetalBump,
+    bumpScale: 0.0025,
+  });
+
   const allMaterials: THREE.Material[] = [
     block,
     blockXray,
@@ -497,6 +522,8 @@ export function createMaterialPalette(
     siliconeCoupler,
     coilPack,
     scorchBreach,
+    rubberCapBlack,
+    castTankAlloy,
   ];
 
   return {
@@ -544,6 +571,8 @@ export function createMaterialPalette(
     siliconeCoupler,
     coilPack,
     scorchBreach,
+    rubberCapBlack,
+    castTankAlloy,
     thermalMaterials: [exhaustHeader, turboTurbine],
     dispose: () => {
       for (const m of allMaterials) {

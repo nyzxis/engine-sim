@@ -168,9 +168,7 @@ export function buildInductionAndExhaust(
       targetPlenum.y,
       targetPlenum.z - plenumLen * 0.54
     );
-    const tbGeo = trackGeo(new THREE.CylinderGeometry(0.043, 0.043, 0.052, 18));
-    tbGeo.rotateX(Math.PI / 2);
-    const tb = new THREE.Mesh(tbGeo, pal.chromePipe);
+    const tb = createKitMesh(kit, 'throttle_body', pal.chromePipe, 0.088, 0.088, 0.058);
     tb.position.copy(tbPos);
     intakeGroup.add(tb);
 
@@ -295,9 +293,7 @@ export function buildInductionAndExhaust(
       }
 
       const snoutLen = Math.max(0.06, blowerPos.z - blowerLen * 0.5 - (anchors.frontZ - 0.048));
-      const snoutGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.032, snoutLen, 14));
-      snoutGeo.rotateX(Math.PI / 2);
-      const snout = new THREE.Mesh(snoutGeo, pal.steelMachined);
+      const snout = createKitMesh(kit, 'sc_snout_drive', pal.turboCompressor, 0.072, 0.072, snoutLen);
       snout.position.set(blowerPos.x, blowerPos.y, anchors.frontZ - 0.048 + snoutLen * 0.5);
       inductionGroup.add(snout);
 
@@ -344,6 +340,11 @@ export function buildInductionAndExhaust(
       fmicCore.castShadow = true;
       inductionGroup.add(fmicCore);
 
+      const fmicTanks = createKitMesh(kit, 'intercooler_tanks', pal.castTankAlloy, 0.52, 0.22, 0.082);
+      fmicTanks.position.copy(fmicPos);
+      fmicTanks.castShadow = true;
+      inductionGroup.add(fmicTanks);
+
       // Twin steel support legs anchoring FMIC down to front dyno skid crossmember
       for (const lx of [-0.18, 0.18]) {
         const legTopY = fmicPos.y - 0.1;
@@ -357,13 +358,18 @@ export function buildInductionAndExhaust(
         );
       }
 
-      icInletPos = new THREE.Vector3(0.26, fmicPos.y + 0.02, fmicPos.z);
-      icOutletPos = new THREE.Vector3(-0.26, fmicPos.y + 0.02, fmicPos.z);
+      icInletPos = new THREE.Vector3(0.225, fmicPos.y + 0.015, fmicPos.z);
+      icOutletPos = new THREE.Vector3(-0.225, fmicPos.y + 0.015, fmicPos.z);
     } else if (icType === 'top_mount') {
       const tmicPos = new THREE.Vector3(0, anchors.topY + 0.11, midZ + 0.05);
       const core = createKitMesh(kit, 'intercooler_core', pal.intercoolerFin, 0.34, 0.072, 0.23);
       core.position.copy(tmicPos);
       inductionGroup.add(core);
+
+      const coreTanks = createKitMesh(kit, 'intercooler_tanks', pal.castTankAlloy, 0.34, 0.072, 0.23);
+      coreTanks.position.copy(tmicPos);
+      coreTanks.castShadow = true;
+      inductionGroup.add(coreTanks);
       for (const sx of [-0.14, 0.14]) {
         const stay = new THREE.Mesh(
           trackGeo(new THREE.BoxGeometry(0.018, 0.075, 0.022)),
@@ -372,8 +378,8 @@ export function buildInductionAndExhaust(
         stay.position.set(sx, tmicPos.y - 0.05, tmicPos.z);
         inductionGroup.add(stay);
       }
-      icInletPos = new THREE.Vector3(0.17, tmicPos.y, tmicPos.z);
-      icOutletPos = new THREE.Vector3(-0.17, tmicPos.y, tmicPos.z);
+      icInletPos = new THREE.Vector3(0.148, tmicPos.y, tmicPos.z);
+      icOutletPos = new THREE.Vector3(-0.148, tmicPos.y, tmicPos.z);
     } else {
       const w2aPos = new THREE.Vector3(0, anchors.topY + 0.055, anchors.frontZ + 0.06);
       const barrel = createKitMesh(kit, 'exhaust_canister', pal.gunmetalGear, 0.15, 0.14, 0.24);
@@ -533,13 +539,16 @@ export function buildInductionAndExhaust(
     cone.position.z = -0.105 * turboScale;
     tGroup.add(cone);
 
-    const filterClamp = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(compR * 0.56, compR * 0.56, 0.012, 16)),
-      pal.chromePipe
+    const filterCap = createKitMesh(
+      kit,
+      'air_filter_cap',
+      pal.chromePipe,
+      compR * 1.45,
+      compR * 1.45,
+      0.085 * turboScale
     );
-    filterClamp.rotation.x = Math.PI / 2;
-    filterClamp.position.z = -0.068 * turboScale;
-    tGroup.add(filterClamp);
+    filterCap.position.z = -0.105 * turboScale;
+    tGroup.add(filterCap);
 
     // Braided Stainless AN Oil Feed & Drain Lines
     if (index < 2) {
@@ -819,6 +828,9 @@ export function buildInductionAndExhaust(
       }
 
       const outwardSign = midX < 0 ? -1 : 1;
+      let clampW = pipeRadiusM * 2.5;
+      let clampH = pipeRadiusM * 2.5;
+      let clampYaw = 0;
 
       if (brand === 'straight_pipe') {
         const subTips = exitMode === 'quad_exit' ? [-0.048, 0.048] : [0];
@@ -844,6 +856,7 @@ export function buildInductionAndExhaust(
         }
       } else {
         let partName: FormaPartName = 'muffler_hks';
+        let tipPart: FormaPartName | null = null;
         let bodyMat: THREE.Material = pal.mufflerStainless;
         let tipMat: THREE.Material = pal.exhaustTitaniumTip;
         let badgeKey: BrandBadgeKey | null = null;
@@ -855,6 +868,7 @@ export function buildInductionAndExhaust(
         switch (brand) {
           case 'akrapovic':
             partName = 'muffler_akrapovic';
+            tipPart = 'muffler_akrapovic_tip';
             bodyMat = pal.mufflerCarbon;
             tipMat = pal.exhaustTitaniumTip;
             badgeKey = 'akrapovic';
@@ -864,6 +878,7 @@ export function buildInductionAndExhaust(
             break;
           case 'hks':
             partName = 'muffler_hks';
+            tipPart = 'muffler_hks_tip';
             bodyMat = pal.mufflerStainless;
             tipMat = pal.exhaustTitaniumTip;
             badgeKey = 'hks';
@@ -874,6 +889,7 @@ export function buildInductionAndExhaust(
             break;
           case 'tomei':
             partName = 'muffler_tomei';
+            tipPart = 'muffler_tomei_tip';
             bodyMat = pal.mufflerRawTi;
             tipMat = pal.exhaustTitaniumTip;
             badgeKey = 'tomei';
@@ -883,6 +899,7 @@ export function buildInductionAndExhaust(
             break;
           case 'yoshimura':
             partName = 'muffler_yoshimura';
+            tipPart = 'muffler_yoshimura_tip';
             bodyMat = pal.mufflerCarbon;
             tipMat = pal.mufflerStainless;
             badgeKey = 'yoshimura';
@@ -892,6 +909,7 @@ export function buildInductionAndExhaust(
             break;
           case 'borla':
             partName = 'muffler_borla';
+            tipPart = 'muffler_borla_tips';
             bodyMat = pal.mufflerStainless;
             tipMat = pal.chromePipe;
             badgeKey = 'borla';
@@ -901,6 +919,7 @@ export function buildInductionAndExhaust(
             break;
           case 'oem':
             partName = 'muffler_oem';
+            tipPart = null;
             bodyMat = pal.mufflerOemSteel;
             tipMat = pal.chromePipe;
             badgeKey = null;
@@ -909,6 +928,10 @@ export function buildInductionAndExhaust(
             mufLen = 0.38;
             break;
         }
+
+        clampW = mufW * 1.04;
+        clampH = mufH * 1.04;
+        clampYaw = yawRad;
 
         const mufGroup = new THREE.Group();
         mufGroup.position.set(midX, midY, mufZ);
@@ -919,17 +942,33 @@ export function buildInductionAndExhaust(
         mufBody.castShadow = true;
         mufGroup.add(mufBody);
 
-        // Burnt titanium / stainless outlet sleeve collar on rear snout
-        const tipRing = createKitMesh(
-          kit,
-          'exhaust_tip',
-          tipMat,
-          pipeRadiusM * 2.1,
-          pipeRadiusM * 2.1,
-          0.11
-        );
-        tipRing.position.set(0, 0, mufLen * 0.44);
-        mufGroup.add(tipRing);
+        // Separate high-detail CAD outlet tip material split (titanium/chrome/stainless)
+        if (tipPart) {
+          const splitTip = createKitMesh(kit, tipPart, tipMat, mufW, mufH, mufLen);
+          splitTip.castShadow = true;
+          mufGroup.add(splitTip);
+        } else {
+          const tipRing = createKitMesh(
+            kit,
+            'exhaust_tip',
+            tipMat,
+            pipeRadiusM * 2.1,
+            pipeRadiusM * 2.1,
+            0.11
+          );
+          tipRing.position.set(0, 0, mufLen * 0.44);
+          mufGroup.add(tipRing);
+        }
+
+        if (brand === 'akrapovic' || brand === 'tomei') {
+          const springGeo = trackGeo(new THREE.CylinderGeometry(0.0025, 0.0025, 0.055, 8));
+          springGeo.rotateX(Math.PI / 2);
+          for (const sx of [-1, 1]) {
+            const spring = new THREE.Mesh(springGeo, pal.mufflerStainless);
+            spring.position.set(sx * mufW * 0.42, 0.015, -mufLen * 0.36);
+            mufGroup.add(spring);
+          }
+        }
 
         // Riveted metallic brand badge on outer visible sidewall of canister
         if (badgeKey) {
@@ -953,16 +992,18 @@ export function buildInductionAndExhaust(
         const subTips = exitMode === 'quad_exit' ? [-0.044, 0.044] : [0];
         if (exitMode === 'quad_exit') {
           for (const dtX of subTips) {
-            const qTip = createKitMesh(
-              kit,
-              'exhaust_tip',
-              tipMat,
-              pipeRadiusM * 1.72,
-              pipeRadiusM * 1.72,
-              0.14
-            );
-            qTip.position.set(dtX, 0, mufLen * 0.5 + 0.04);
-            mufGroup.add(qTip);
+            if (brand !== 'borla') {
+              const qTip = createKitMesh(
+                kit,
+                'exhaust_tip',
+                tipMat,
+                pipeRadiusM * 1.72,
+                pipeRadiusM * 1.72,
+                0.14
+              );
+              qTip.position.set(dtX, 0, mufLen * 0.5 + 0.04);
+              mufGroup.add(qTip);
+            }
 
             const worldTip = new THREE.Vector3(dtX, 0, mufLen * 0.5 + 0.11).applyEuler(mufGroup.rotation).add(mufGroup.position);
             exhaustTips.push({
@@ -983,15 +1024,14 @@ export function buildInductionAndExhaust(
         }
       }
 
-      // Grounded Dyno Exhaust Hanger Saddle + Floor Stanchion down to floorY (-0.44)
-      const saddle = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(pipeRadiusM * 3.1, 0.016, 0.035)),
-        pal.dynoFrame
-      );
-      saddle.position.set(midX, midY - pipeRadiusM * 1.45, mufZ - 0.04);
-      exhaustGroup.add(saddle);
+      // Grounded Dyno Exhaust Hanger Clamp + Floor Stanchion down to floorY (-0.44)
+      const hangerClamp = createKitMesh(kit, 'exhaust_hanger_clamp', pal.steelDarkForged, clampW, clampH, 0.14);
+      hangerClamp.position.set(midX, midY, mufZ - 0.04);
+      hangerClamp.rotation.y = clampYaw;
+      hangerClamp.castShadow = true;
+      exhaustGroup.add(hangerClamp);
 
-      const postTopY = midY - pipeRadiusM * 1.45;
+      const postTopY = midY - Math.max(pipeRadiusM * 1.35, clampH * 0.45);
       const postH = Math.max(0.06, postTopY - anchors.floorY);
       const post = new THREE.Mesh(
         trackGeo(new THREE.CylinderGeometry(0.011, 0.013, postH, 8)),
@@ -1001,11 +1041,8 @@ export function buildInductionAndExhaust(
       post.castShadow = true;
       exhaustGroup.add(post);
 
-      const footPlate = new THREE.Mesh(
-        trackGeo(new THREE.BoxGeometry(0.09, 0.014, 0.09)),
-        pal.steelDarkForged
-      );
-      footPlate.position.set(midX, anchors.floorY + 0.007, mufZ - 0.04);
+      const footPlate = createKitMesh(kit, 'dyno_stand_foot', pal.steelDarkForged, 0.095, 0.036, 0.095);
+      footPlate.position.set(midX, anchors.floorY + 0.018, mufZ - 0.04);
       exhaustGroup.add(footPlate);
     }
   }
