@@ -1,4 +1,153 @@
-import type { EngineConfig, SavedBuildRecord } from './types';
+import type {
+  EngineConfig,
+  EngineLayout,
+  MufflerBrand,
+  MufflerType,
+  SavedBuildRecord,
+  ValveCoverFinish,
+} from './types';
+import { defaultVAngleForLayout, isRotaryLayout } from './physics/kinematics';
+
+export interface MufflerBrandSpec {
+  id: MufflerBrand;
+  name: string;
+  shortName: string;
+  tagline: string;
+  material: string;
+  soundNote: string;
+  accentHex: string;
+  legacyMuffler: MufflerType;
+  backpressureFactor: number;
+  mufflerDamp: number;
+  crackleFactor: number;
+}
+
+export const MUFFLER_BRAND_CATALOG: MufflerBrandSpec[] = [
+  {
+    id: 'akrapovic',
+    name: 'Akrapovič Evolution Ti',
+    shortName: 'AKRAPOVIČ',
+    tagline: 'Hexagonal Carbon + Titanium',
+    material: 'Twill Carbon Sleeve / Heat-Blued Ti',
+    soundNote: 'Dry titanium bark, razor-sharp top end',
+    accentHex: '#ef4444',
+    legacyMuffler: 'turbo_flow',
+    backpressureFactor: 1.04,
+    mufflerDamp: 0.36,
+    crackleFactor: 0.85,
+  },
+  {
+    id: 'hks',
+    name: 'HKS Hi-Power',
+    shortName: 'HKS HI-POWER',
+    tagline: 'Angled JDM Cannon Barrel',
+    material: 'Mirror SUH409 / Burnt Ti Slash Tip',
+    soundNote: 'Deep resonant JDM street bass & boom',
+    accentHex: '#3b82f6',
+    legacyMuffler: 'straight_through_cannon',
+    backpressureFactor: 1.03,
+    mufflerDamp: 0.32,
+    crackleFactor: 0.78,
+  },
+  {
+    id: 'tomei',
+    name: 'Tomei Expreme Ti',
+    shortName: 'TOMEI EXPREME',
+    tagline: 'Full Pie-Cut Raw Titanium',
+    material: '1mm Thin-Wall Raw Titanium + Springs',
+    soundNote: 'Raw metallic race rip & crisp overrun pops',
+    accentHex: '#f59e0b',
+    legacyMuffler: 'straight_through_cannon',
+    backpressureFactor: 0.99,
+    mufflerDamp: 0.22,
+    crackleFactor: 0.95,
+  },
+  {
+    id: 'yoshimura',
+    name: 'Yoshimura R-77',
+    shortName: 'YOSHIMURA R-77',
+    tagline: 'Trapezoidal Carbon Cone',
+    material: 'Trapezoidal Carbon / Satin Endcap',
+    soundNote: 'Tight, punchy sportbike-inspired scream',
+    accentHex: '#dc2626',
+    legacyMuffler: 'straight_through_cannon',
+    backpressureFactor: 1.04,
+    mufflerDamp: 0.3,
+    crackleFactor: 0.82,
+  },
+  {
+    id: 'borla',
+    name: 'Borla ATAK',
+    shortName: 'BORLA ATAK',
+    tagline: 'Polyphonic Chambered Oval',
+    material: 'Brushed T-304 Stainless + Rolled Tips',
+    soundNote: 'Zero-drone deep muscle chest growl',
+    accentHex: '#94a3b8',
+    legacyMuffler: 'turbo_flow',
+    backpressureFactor: 1.12,
+    mufflerDamp: 0.42,
+    crackleFactor: 0.62,
+  },
+  {
+    id: 'oem',
+    name: 'OEM Factory',
+    shortName: 'OEM STOCK',
+    tagline: 'Stamped Chambered Silencer',
+    material: 'Aluminized Stamped Steel / Pinch Seam',
+    soundNote: 'Refined quiet street purr, heavily damped',
+    accentHex: '#64748b',
+    legacyMuffler: 'chambered_quiet',
+    backpressureFactor: 1.42,
+    mufflerDamp: 0.78,
+    crackleFactor: 0.15,
+  },
+  {
+    id: 'straight_pipe',
+    name: 'Straight Pipe Ti',
+    shortName: 'STRAIGHT PIPE',
+    tagline: 'Unmuffled Open Race Pipe',
+    material: 'Open Pie-Cut Titanium Tailpipe',
+    soundNote: 'Maximum unfiltered volume & flame pops',
+    accentHex: '#f97316',
+    legacyMuffler: 'straight_pipe_none',
+    backpressureFactor: 0.95,
+    mufflerDamp: 0.1,
+    crackleFactor: 1.0,
+  },
+];
+
+export const VALVE_COVER_FINISHES: Array<{
+  id: ValveCoverFinish;
+  label: string;
+  hint: string;
+  swatchHex: string;
+}> = [
+  { id: 'crinkle_red', label: 'Crinkle Red', hint: 'OEM Type-R / Exotic Textured', swatchHex: '#a91d24' },
+  { id: 'carbon_weave', label: 'Carbon Weave', hint: '2x2 Motorsport Dry Carbon', swatchHex: '#232934' },
+  { id: 'spoon_yellow', label: 'Spoon Yellow', hint: 'JDM Track Powder Coat', swatchHex: '#d4a216' },
+  { id: 'matte_black', label: 'Matte Black', hint: 'Stealth Wrinkle Finish', swatchHex: '#1c2028' },
+  { id: 'billet_silver', label: 'Billet Silver', hint: 'CNC Brushed Aluminum', swatchHex: '#9ea8b6' },
+  { id: 'wrinkle_blue', label: 'Wrinkle Blue', hint: 'Factory Motorsport Anodized', swatchHex: '#1d4d8f' },
+];
+
+export function inferMufflerBrand(muffler?: MufflerType): MufflerBrand {
+  switch (muffler) {
+    case 'chambered_quiet':
+      return 'oem';
+    case 'turbo_flow':
+      return 'borla';
+    case 'straight_through_cannon':
+      return 'hks';
+    case 'straight_pipe_none':
+      return 'straight_pipe';
+    default:
+      return 'hks';
+  }
+}
+
+export function getMufflerBrandSpec(brand?: MufflerBrand): MufflerBrandSpec {
+  return MUFFLER_BRAND_CATALOG.find((b) => b.id === brand) ?? MUFFLER_BRAND_CATALOG[1];
+}
 
 function cloneConfig(cfg: EngineConfig): EngineConfig {
   return JSON.parse(JSON.stringify(cfg)) as EngineConfig;
@@ -34,6 +183,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'stiff_dual',
       vvtEnabled: true,
       headGasket: 'copper_oringed',
+      valveCoverFinish: 'crinkle_red',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -80,7 +230,8 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       pipeDiameterIn: 3.25,
       catalyticConverter: 'test_pipe_catless',
       resonator: 'none',
-      muffler: 'straight_through_cannon',
+      muffler: 'turbo_flow',
+      mufflerBrand: 'akrapovic',
       exhaustLayout: 'single_exit',
     },
   },
@@ -113,6 +264,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'titanium_pneumatic',
       vvtEnabled: false,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'billet_silver',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -160,6 +312,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'test_pipe_catless',
       resonator: 'none',
       muffler: 'straight_through_cannon',
+      mufflerBrand: 'yoshimura',
       exhaustLayout: 'single_exit',
     },
   },
@@ -192,6 +345,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'stiff_dual',
       vvtEnabled: false,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'matte_black',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -239,6 +393,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'high_flow_cat',
       resonator: 'none',
       muffler: 'turbo_flow',
+      mufflerBrand: 'akrapovic',
       exhaustLayout: 'single_exit',
     },
   },
@@ -271,6 +426,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'titanium_pneumatic',
       vvtEnabled: true,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'spoon_yellow',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -318,6 +474,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'high_flow_cat',
       resonator: 'helmholtz_resonator',
       muffler: 'straight_through_cannon',
+      mufflerBrand: 'tomei',
       exhaustLayout: 'single_exit',
     },
   },
@@ -350,6 +507,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'stiff_dual',
       vvtEnabled: true,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'wrinkle_blue',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -397,6 +555,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'test_pipe_catless',
       resonator: 'helmholtz_resonator',
       muffler: 'straight_through_cannon',
+      mufflerBrand: 'hks',
       exhaustLayout: 'dual_exit',
     },
   },
@@ -429,6 +588,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'stiff_dual',
       vvtEnabled: true,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'billet_silver',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -476,6 +636,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'test_pipe_catless',
       resonator: 'helmholtz_resonator',
       muffler: 'straight_through_cannon',
+      mufflerBrand: 'hks',
       exhaustLayout: 'single_exit',
     },
   },
@@ -508,6 +669,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'stiff_dual',
       vvtEnabled: false,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'crinkle_red',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -555,6 +717,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'high_flow_cat',
       resonator: 'helmholtz_resonator',
       muffler: 'turbo_flow',
+      mufflerBrand: 'borla',
       exhaustLayout: 'dual_exit',
     },
   },
@@ -587,6 +750,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'titanium_pneumatic',
       vvtEnabled: true,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'carbon_weave',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -634,6 +798,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'high_flow_cat',
       resonator: 'none',
       muffler: 'turbo_flow',
+      mufflerBrand: 'akrapovic',
       exhaustLayout: 'quad_exit',
     },
   },
@@ -666,6 +831,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'titanium_pneumatic',
       vvtEnabled: false,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'carbon_weave',
       rotaryPorting: 'peripheral_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -713,6 +879,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'test_pipe_catless',
       resonator: 'none',
       muffler: 'straight_pipe_none',
+      mufflerBrand: 'straight_pipe',
       exhaustLayout: 'side_exit_hood_dump',
     },
   },
@@ -745,6 +912,7 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       valveSprings: 'titanium_pneumatic',
       vvtEnabled: true,
       headGasket: 'mls_steel',
+      valveCoverFinish: 'carbon_weave',
       rotaryPorting: 'street_port',
       apexSeals: 'ceramic_3mm',
     },
@@ -792,10 +960,95 @@ export const ENGINE_PRESETS: EngineConfig[] = [
       catalyticConverter: 'high_flow_cat',
       resonator: 'helmholtz_resonator',
       muffler: 'turbo_flow',
+      mufflerBrand: 'akrapovic',
       exhaustLayout: 'quad_exit',
     },
   },
 ];
+
+export function createBlankBuildConfig(layout: EngineLayout = 'I4'): EngineConfig {
+  const rotary = isRotaryLayout(layout);
+  return {
+    id: `custom-${Date.now()}`,
+    name: `Custom ${layout} Street Build`,
+    description: 'Custom hand-built engine assembled from scratch in APEX Studio.',
+    architecture: {
+      layout,
+      vAngleDeg: defaultVAngleForLayout(layout),
+      crankPlane: layout === 'I2' || layout === 'V8' ? 'crossplane' : 'flatplane',
+      blockMaterial: 'aluminum_sleeved',
+      boreMm: 86,
+      strokeMm: 86,
+      rodLengthMm: 144,
+      compressionRatio: rotary ? 9.8 : 10.5,
+    },
+    bottomEnd: {
+      crankshaft: 'forged_steel',
+      conrods: 'forged_h_beam',
+      pistons: 'hypereutectic',
+      bearings: 'oem_babbitt',
+      flywheelWeightKg: 6.5,
+    },
+    valvetrain: {
+      headType: 'dohc',
+      valvesPerCylinder: 4,
+      camProfile: 'street',
+      valveSprings: 'stock',
+      vvtEnabled: !rotary,
+      headGasket: 'mls_steel',
+      valveCoverFinish: 'matte_black',
+      rotaryPorting: 'street_port',
+      apexSeals: 'ceramic_3mm',
+    },
+    induction: {
+      aspiration: 'na',
+      intakeManifold: 'plenum_long',
+      turbo: {
+        sizeMm: 58,
+        turbineAR: 0.72,
+        wastegateTargetPsi: 14,
+        wastegateType: 'internal',
+        bovType: 'atmospheric_whoosh',
+        antiLag: false,
+      },
+      supercharger: {
+        type: 'roots',
+        pulleyRatio: 1.75,
+        bypassValve: true,
+      },
+      intercooler: 'front_mount_large',
+    },
+    ecu: {
+      fuelSystem: 'port_efi',
+      fuelType: 'octane_93',
+      targetAfrWot: 12.6,
+      ignitionTimingDeg: 26,
+      revLimiterEnabled: true,
+      revLimiterRpm: rotary ? 9500 : 7600,
+      revLimiterType: 'fuel_cut',
+      launchControlEnabled: false,
+      launchControlRpm: 4200,
+      idleTargetRpm: rotary ? 1150 : 850,
+    },
+    coolingOiling: {
+      oilViscosity: '5W30',
+      oilPump: 'high_volume',
+      oilCooler: false,
+      radiatorSize: 'standard',
+      coolingFan: 'electric_dual',
+      oilLevelPct: 100,
+    },
+    exhaust: {
+      headerType: 'shorty_tubular',
+      pipeDiameterIn: 2.5,
+      catalyticConverter: 'high_flow_cat',
+      resonator: 'helmholtz_resonator',
+      muffler: 'chambered_quiet',
+      mufflerBrand: 'oem',
+      exhaustLayout: 'single_exit',
+    },
+  };
+}
 
 export function getPresetById(id: string): EngineConfig {
   const found = ENGINE_PRESETS.find((p) => p.id === id) ?? ENGINE_PRESETS[0];
@@ -810,7 +1063,19 @@ export function loadSavedBuilds(): SavedBuildRecord[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((rec: Partial<SavedBuildRecord>) => {
+        const migrated = validateImportedConfig(rec?.config);
+        if (!migrated) return null;
+        return {
+          id: typeof rec.id === 'string' ? rec.id : `build-${Date.now()}`,
+          name: typeof rec.name === 'string' ? rec.name : migrated.name,
+          savedAt: typeof rec.savedAt === 'string' ? rec.savedAt : new Date().toISOString(),
+          config: migrated,
+        };
+      })
+      .filter((r): r is SavedBuildRecord => r !== null);
   } catch {
     return [];
   }
@@ -858,12 +1123,18 @@ export function validateImportedConfig(raw: unknown): EngineConfig | null {
     return null;
   }
   const base = cloneConfig(ENGINE_PRESETS[0]);
+  const inferredBrand =
+    candidate.exhaust.mufflerBrand ?? inferMufflerBrand(candidate.exhaust.muffler);
   return {
     ...base,
     ...candidate,
     architecture: { ...base.architecture, ...candidate.architecture },
     bottomEnd: { ...base.bottomEnd, ...candidate.bottomEnd },
-    valvetrain: { ...base.valvetrain, ...candidate.valvetrain },
+    valvetrain: {
+      ...base.valvetrain,
+      ...candidate.valvetrain,
+      valveCoverFinish: candidate.valvetrain.valveCoverFinish ?? 'carbon_weave',
+    },
     induction: {
       ...base.induction,
       ...candidate.induction,
@@ -875,6 +1146,10 @@ export function validateImportedConfig(raw: unknown): EngineConfig | null {
     },
     ecu: { ...base.ecu, ...candidate.ecu },
     coolingOiling: { ...base.coolingOiling, ...candidate.coolingOiling },
-    exhaust: { ...base.exhaust, ...candidate.exhaust },
+    exhaust: {
+      ...base.exhaust,
+      ...candidate.exhaust,
+      mufflerBrand: inferredBrand,
+    },
   };
 }

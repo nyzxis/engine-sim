@@ -2,8 +2,10 @@ import type {
   AudioMixerLevels,
   DerivedEngineSpecs,
   EngineConfig,
+  MufflerBrand,
   TelemetryFrame,
 } from '../engine/types';
+import { getMufflerBrandSpec, inferMufflerBrand } from '../engine/presets';
 import { ENGINE_WORKLET_CODE } from './engineWorklet';
 
 export const DEFAULT_MIXER_LEVELS: AudioMixerLevels = {
@@ -58,6 +60,99 @@ function makeDistortionCurve(amount = 18): Float32Array<ArrayBuffer> {
   return curve;
 }
 
+const BRAND_CODE_MAP: Record<MufflerBrand, number> = {
+  akrapovic: 0,
+  hks: 1,
+  tomei: 2,
+  yoshimura: 3,
+  borla: 4,
+  oem: 5,
+  straight_pipe: 6,
+};
+
+function createMufflerBrandImpulse(ctx: AudioContext, brand: MufflerBrand): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const durationSec = brand === 'oem' ? 0.085 : 0.072;
+  const len = Math.max(256, Math.floor(sr * durationSec));
+  const buf = ctx.createBuffer(2, len, sr);
+  const L = buf.getChannelData(0);
+  const R = buf.getChannelData(1);
+
+  type Mode = { freq: number; amp: number; decay: number };
+  const modes: Mode[] =
+    brand === 'akrapovic'
+      ? [
+          { freq: 92, amp: 0.34, decay: 38 },
+          { freq: 410, amp: 0.24, decay: 52 },
+          { freq: 940, amp: 0.28, decay: 68 },
+          { freq: 2150, amp: 0.16, decay: 95 },
+        ]
+      : brand === 'hks'
+        ? [
+            { freq: 70, amp: 0.44, decay: 34 },
+            { freq: 125, amp: 0.34, decay: 42 },
+            { freq: 410, amp: 0.22, decay: 58 },
+            { freq: 1280, amp: 0.12, decay: 85 },
+          ]
+        : brand === 'tomei'
+          ? [
+              { freq: 105, amp: 0.26, decay: 44 },
+              { freq: 740, amp: 0.32, decay: 62 },
+              { freq: 1680, amp: 0.28, decay: 82 },
+              { freq: 3100, amp: 0.16, decay: 110 },
+            ]
+          : brand === 'yoshimura'
+            ? [
+                { freq: 112, amp: 0.3, decay: 42 },
+                { freq: 640, amp: 0.3, decay: 60 },
+                { freq: 1520, amp: 0.24, decay: 80 },
+              ]
+            : brand === 'borla'
+              ? [
+                  { freq: 64, amp: 0.48, decay: 34 },
+                  { freq: 440, amp: 0.28, decay: 55 },
+                  { freq: 880, amp: 0.14, decay: 75 },
+                ]
+              : brand === 'oem'
+                ? [
+                    { freq: 85, amp: 0.36, decay: 48 },
+                    { freq: 240, amp: 0.18, decay: 72 },
+                  ]
+                : [
+                    { freq: 110, amp: 0.22, decay: 65 },
+                    { freq: 980, amp: 0.2, decay: 85 },
+                    { freq: 2400, amp: 0.18, decay: 115 },
+                  ];
+
+  // Initial direct acoustic wavefront spike
+  L[0] = brand === 'oem' ? 0.42 : 0.78;
+  R[0] = brand === 'oem' ? 0.42 : 0.78;
+
+  for (let i = 1; i < len; i++) {
+    const t = i / sr;
+    let vL = 0;
+    let vR = 0;
+    for (let m = 0; m < modes.length; m++) {
+      const md = modes[m];
+      const env = Math.exp(-t * md.decay);
+      vL += md.amp * env * Math.sin(2 * Math.PI * md.freq * t);
+      // Slight stereo modal phase offset so tailpipe chamber breathes naturally in stereo
+      vR += md.amp * env * Math.sin(2 * Math.PI * (md.freq * 1.015) * t + m * 0.22);
+    }
+    L[i] = vL * 0.18;
+    R[i] = vR * 0.18;
+  }
+
+  // Subtle floor reflection bounce (~4.2 ms & ~7.8 ms)
+  const tap1 = Math.min(len - 1, Math.floor(0.0042 * sr));
+  const tap2 = Math.min(len - 1, Math.floor(0.0078 * sr));
+  L[tap1] += brand === 'oem' ? 0.08 : 0.18;
+  R[tap1] += brand === 'oem' ? 0.07 : 0.16;
+  L[tap2] -= 0.09;
+  R[tap2] += 0.1;
+  return buf;
+}
+
 export class EngineAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -68,6 +163,11 @@ export class EngineAudio {
   private workletReady = false;
   private workletLoading = false;
   private workletGain: GainNode | null = null;
+  private mufflerConvolver: ConvolverNode | null = null;
+  private mufflerDryGain: GainNode | null = null;
+  private mufflerWetGain: GainNode | null = null;
+  private brandImpulseCache = new Map<MufflerBrand, AudioBuffer>();
+  private currentImpulseBrand: MufflerBrand | null = null;
   private lastConfigSignature = '';
 
   private chestBassEq: BiquadFilterNode | null = null;
@@ -204,7 +304,13 @@ export class EngineAudio {
           });
           this.workletGain = this.ctx.createGain();
           this.workletGain.gain.value = 0.88;
-          node.connect(this.workletGain).connect(this.chestBassEq);
+          if (this.mufflerDryGain && this.mufflerConvolver) {
+            node.connect(this.workletGain);
+            this.workletGain.connect(this.mufflerDryGain);
+            this.workletGain.connect(this.mufflerConvolver);
+          } else {
+            node.connect(this.workletGain).connect(this.chestBassEq);
+          }
           this.workletNode = node;
           this.workletReady = true;
           this.lastConfigSignature = '';
@@ -269,7 +375,21 @@ export class EngineAudio {
     this.mufflerLowpass = ctx.createBiquadFilter();
     this.mufflerLowpass.type = 'lowpass';
     this.mufflerLowpass.frequency.value = 1800;
-    this.mufflerLowpass.Q.value = 0.9;
+    this.mufflerLowpass.Q.value = 0.72;
+
+    // Parallel Dry + Branded Muffler Acoustic Convolver IR bus feeding EQ stack
+    this.mufflerDryGain = ctx.createGain();
+    this.mufflerDryGain.gain.value = 0.58;
+    this.mufflerWetGain = ctx.createGain();
+    this.mufflerWetGain.gain.value = 0.48;
+    this.mufflerConvolver = ctx.createConvolver();
+    const defaultIr = createMufflerBrandImpulse(ctx, 'hks');
+    this.brandImpulseCache.set('hks', defaultIr);
+    this.mufflerConvolver.buffer = defaultIr;
+    this.currentImpulseBrand = 'hks';
+
+    this.mufflerDryGain.connect(this.chestBassEq);
+    this.mufflerConvolver.connect(this.mufflerWetGain).connect(this.chestBassEq);
 
     this.chestBassEq
       .connect(this.headerRaspEq)
@@ -368,8 +488,29 @@ export class EngineAudio {
     this.starterOsc.start();
   }
 
+  private syncBrandConvolver(brand: MufflerBrand): void {
+    if (!this.ctx || !this.mufflerConvolver || !this.mufflerDryGain || !this.mufflerWetGain) return;
+    if (this.currentImpulseBrand !== brand) {
+      let buf = this.brandImpulseCache.get(brand);
+      if (!buf) {
+        buf = createMufflerBrandImpulse(this.ctx, brand);
+        this.brandImpulseCache.set(brand, buf);
+      }
+      this.mufflerConvolver.buffer = buf;
+      this.currentImpulseBrand = brand;
+    }
+    const now = this.ctx.currentTime;
+    const wet = brand === 'straight_pipe' ? 0.24 : brand === 'oem' ? 0.56 : 0.48;
+    const dry = brand === 'straight_pipe' ? 0.82 : brand === 'oem' ? 0.42 : 0.58;
+    this.mufflerWetGain.gain.setTargetAtTime(wet, now, 0.04);
+    this.mufflerDryGain.gain.setTargetAtTime(dry, now, 0.04);
+  }
+
   private syncWorkletConfig(config: EngineConfig, specs: DerivedEngineSpecs): void {
     if (!this.workletNode || !this.ctx) return;
+    const brand = config.exhaust.mufflerBrand ?? inferMufflerBrand(config.exhaust.muffler);
+    this.syncBrandConvolver(brand);
+
     const sig = JSON.stringify({
       l: config.architecture.layout,
       cp: config.architecture.crankPlane,
@@ -385,6 +526,7 @@ export class EngineAudio {
       cc: config.exhaust.catalyticConverter,
       rs: config.exhaust.resonator,
       mf: config.exhaust.muffler,
+      mb: brand,
       el: config.exhaust.exhaustLayout,
     });
     if (sig === this.lastConfigSignature) return;
@@ -395,26 +537,18 @@ export class EngineAudio {
     const isLong = config.exhaust.headerType === 'long_tube_equal';
 
     const runnerDelaysSamples = specs.cylinders.map((c) => {
-      const base = isLong ? 28 : 14;
-      const zSpread = Math.round(Math.abs(c.zOffset) * 28);
-      const bankOffset = isUel && c.bankIndex % 2 === 1 ? Math.round(sr * 0.0027) : 0;
+      const base = isLong ? 24 : 12;
+      const zSpread = Math.round(Math.abs(c.zOffset) * 24);
+      const bankOffset = isUel && c.bankIndex % 2 === 1 ? Math.round(sr * 0.0026) : 0;
       return base + zSpread + bankOffset;
     });
 
-    const mufflerDamp =
-      config.exhaust.muffler === 'chambered_quiet'
-        ? 0.78
-        : config.exhaust.muffler === 'turbo_flow'
-          ? 0.52
-          : config.exhaust.muffler === 'straight_through_cannon'
-            ? 0.28
-            : 0.12;
-
+    const brandSpec = getMufflerBrandSpec(brand);
     const catDamp =
       config.exhaust.catalyticConverter === 'stock_cat'
         ? 0.65
         : config.exhaust.catalyticConverter === 'high_flow_cat'
-          ? 0.3
+          ? 0.28
           : 0.05;
 
     const portingStyle =
@@ -431,23 +565,21 @@ export class EngineAudio {
         ? 0.9
         : config.valvetrain.camProfile === 'sport'
           ? 0.48
-          : 0.12;
-
-    const pipeDelay1 = Math.round(
-      (isLong ? 98 : 62) * (sr / 48000) * (1 + specs.displacementL * 0.04)
-    );
-    const pipeDelay2 = Math.round(
-      (config.exhaust.exhaustLayout === 'side_exit_hood_dump' ? 95 : 195) *
-        (sr / 48000) *
-        (0.85 + config.exhaust.pipeDiameterIn * 0.06)
-    );
+          : 0.14;
 
     const itbIntakeGain =
       config.induction.intakeManifold === 'itb'
         ? 1.0
         : config.induction.intakeManifold === 'plenum_short'
-          ? 0.64
-          : 0.4;
+          ? 0.68
+          : 0.48;
+
+    const intakeResFreq =
+      config.induction.intakeManifold === 'itb'
+        ? 360
+        : config.induction.intakeManifold === 'plenum_short'
+          ? 275
+          : 205;
 
     this.workletNode.port.postMessage({
       type: 'config',
@@ -457,12 +589,13 @@ export class EngineAudio {
       bankIndices: specs.cylinders.map((c) => c.bankIndex),
       runnerDelaysSamples,
       portingStyle,
-      mufflerDamp,
+      mufflerDamp: brandSpec.mufflerDamp,
       catDamp,
-      pipeDelay1,
-      pipeDelay2,
+      crackleFactor: brandSpec.crackleFactor,
+      mufflerBrandCode: BRAND_CODE_MAP[brand],
       itbIntakeGain,
-      mechanicalGain: config.valvetrain.headType === 'ohv_pushrod' ? 0.17 : 0.13,
+      intakeResFreq,
+      mechanicalGain: config.valvetrain.headType === 'ohv_pushrod' ? 0.15 : 0.11,
       hasResonator: config.exhaust.resonator === 'helmholtz_resonator',
       hasDualBankWidth: specs.bankCount > 1,
       isDirectInjection: config.ecu.fuelSystem === 'direct_injection',
@@ -528,14 +661,21 @@ export class EngineAudio {
       this.fallbackGain.gain.setTargetAtTime(amp, now, 0.02);
     }
 
+    const brand = config.exhaust.mufflerBrand ?? inferMufflerBrand(config.exhaust.muffler);
     const mufCut =
-      config.exhaust.muffler === 'chambered_quiet'
-        ? 520
-        : config.exhaust.muffler === 'turbo_flow'
-          ? 1250
-          : config.exhaust.muffler === 'straight_through_cannon'
-            ? 2450
-            : 3600;
+      brand === 'oem'
+        ? 480
+        : brand === 'borla'
+          ? 1120
+          : brand === 'hks'
+            ? 1580
+            : brand === 'akrapovic'
+              ? 1850
+              : brand === 'yoshimura'
+                ? 2100
+                : brand === 'tomei'
+                  ? 2650
+                  : 3600;
     const catFactor =
       config.exhaust.catalyticConverter === 'stock_cat'
         ? 0.72
@@ -553,14 +693,20 @@ export class EngineAudio {
       0.025
     );
 
-    const chestFreq = Math.max(68, Math.min(125, 118 - specs.displacementL * 5.2));
+    const chestFreq = Math.max(66, Math.min(125, 118 - specs.displacementL * 5.2));
     this.chestBassEq?.frequency.setTargetAtTime(chestFreq, now, 0.05);
-    this.chestBassEq?.gain.setTargetAtTime(5.5 + t.throttle * 3.5, now, 0.04);
+    const brandBassBoost = brand === 'hks' || brand === 'borla' ? 1.8 : brand === 'oem' ? -1.5 : 0;
+    this.chestBassEq?.gain.setTargetAtTime(5.8 + brandBassBoost + t.throttle * 3.5, now, 0.04);
 
-    const raspFreq = specs.isRotary ? 820 : 480 + (specs.unitCount >= 8 ? 110 : 0);
+    const raspFreq =
+      brand === 'tomei' || brand === 'yoshimura'
+        ? 920
+        : specs.isRotary
+          ? 820
+          : 480 + (specs.unitCount >= 8 ? 110 : 0);
     this.headerRaspEq?.frequency.setTargetAtTime(raspFreq, now, 0.05);
     this.headerRaspEq?.gain.setTargetAtTime(
-      config.exhaust.muffler === 'chambered_quiet' ? 1.5 : 4.2 + t.throttle * 2.5,
+      brand === 'oem' ? 1.0 : brand === 'tomei' || brand === 'akrapovic' ? 5.2 + t.throttle * 2.8 : 4.0 + t.throttle * 2.5,
       now,
       0.04
     );

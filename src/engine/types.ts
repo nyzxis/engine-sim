@@ -33,6 +33,13 @@ export type HeadType = 'ohv_pushrod' | 'sohc' | 'dohc';
 export type CamProfile = 'economy' | 'street' | 'sport' | 'race_high_lift';
 export type ValveSpringType = 'stock' | 'stiff_dual' | 'titanium_pneumatic';
 export type HeadGasketType = 'composite' | 'mls_steel' | 'copper_oringed';
+export type ValveCoverFinish =
+  | 'carbon_weave'
+  | 'crinkle_red'
+  | 'spoon_yellow'
+  | 'matte_black'
+  | 'billet_silver'
+  | 'wrinkle_blue';
 
 export type RotaryPorting =
   | 'stock_side'
@@ -90,11 +97,28 @@ export type MufflerType =
   | 'turbo_flow'
   | 'straight_through_cannon'
   | 'straight_pipe_none';
+export type MufflerBrand =
+  | 'akrapovic'
+  | 'hks'
+  | 'tomei'
+  | 'yoshimura'
+  | 'borla'
+  | 'oem'
+  | 'straight_pipe';
 export type ExhaustLayoutType =
   | 'single_exit'
   | 'dual_exit'
   | 'quad_exit'
   | 'side_exit_hood_dump';
+
+export type AppScreen = 'title' | 'garage' | 'studio' | 'dyno';
+export type BuildStage =
+  | 'block'
+  | 'internals'
+  | 'head'
+  | 'induction'
+  | 'exhaust'
+  | 'ecu';
 
 export interface EngineConfig {
   id: string;
@@ -124,6 +148,7 @@ export interface EngineConfig {
     valveSprings: ValveSpringType;
     vvtEnabled: boolean;
     headGasket: HeadGasketType;
+    valveCoverFinish: ValveCoverFinish;
     rotaryPorting: RotaryPorting;
     apexSeals: ApexSealType;
   };
@@ -171,6 +196,7 @@ export interface EngineConfig {
     catalyticConverter: CatalyticConverterType;
     resonator: ResonatorType;
     muffler: MufflerType;
+    mufflerBrand: MufflerBrand;
     exhaustLayout: ExhaustLayoutType;
   };
 }

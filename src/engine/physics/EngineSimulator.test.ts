@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { getPresetById } from '../presets';
+import { getPresetById, validateImportedConfig } from '../presets';
 import type { EngineLayout } from '../types';
 import { EngineSimulator } from './EngineSimulator';
+import { computeExhaustBackpressurePsi } from './inductionExhaust';
 import { getEngineGeometry } from './kinematics';
 
 function stepSeconds(sim: EngineSimulator, totalSec: number, stepDt = 1 / 60) {
@@ -93,6 +94,7 @@ describe('EngineSimulator Physics & Failure Verification', () => {
       catalyticConverter: 'stock_cat',
       resonator: 'helmholtz_resonator',
       muffler: 'chambered_quiet',
+      mufflerBrand: 'oem',
       exhaustLayout: 'single_exit',
     };
     const freeCfg = getPresetById('i6-turbo');
@@ -102,6 +104,7 @@ describe('EngineSimulator Physics & Failure Verification', () => {
       catalyticConverter: 'test_pipe_catless',
       resonator: 'none',
       muffler: 'straight_pipe_none',
+      mufflerBrand: 'straight_pipe',
       exhaustLayout: 'dual_exit',
     };
 
@@ -257,5 +260,29 @@ describe('EngineSimulator Physics & Failure Verification', () => {
       if (f.beltChirpPulse > 0.2) sawChirp = true;
     }
     expect(sawChirp).toBe(true);
+  });
+
+  it('orders exhaust backpressure cleanly by muffler brand and migrates legacy saved configs', () => {
+    const base = getPresetById('i4-jdm');
+    const specs = getEngineGeometry(base);
+    const bp = (brand: typeof base.exhaust.mufflerBrand) => {
+      const c = getPresetById('i4-jdm');
+      c.exhaust.mufflerBrand = brand;
+      return computeExhaustBackpressurePsi(c, specs, 180);
+    };
+
+    expect(bp('oem')).toBeGreaterThan(bp('borla'));
+    expect(bp('borla')).toBeGreaterThan(bp('akrapovic'));
+    expect(bp('tomei')).toBeGreaterThan(bp('straight_pipe'));
+
+    const legacy = JSON.parse(JSON.stringify(base)) as Record<string, unknown>;
+    delete (legacy.valvetrain as Record<string, unknown>).valveCoverFinish;
+    delete (legacy.exhaust as Record<string, unknown>).mufflerBrand;
+    (legacy.exhaust as Record<string, unknown>).muffler = 'chambered_quiet';
+
+    const migrated = validateImportedConfig(legacy);
+    expect(migrated).not.toBeNull();
+    expect(migrated!.valvetrain.valveCoverFinish).toBe('carbon_weave');
+    expect(migrated!.exhaust.mufflerBrand).toBe('oem');
   });
 });

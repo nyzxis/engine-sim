@@ -7,6 +7,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { getEngineGeometry } from '../engine/physics/kinematics';
 import type {
+  BuildStage,
   CameraPreset,
   CutawayMode,
   EngineConfig,
@@ -15,6 +16,7 @@ import type {
 } from '../engine/types';
 import { EffectsSystem } from './EffectsSystem';
 import {
+  DYNO_FLOOR_Y,
   buildEngineAssembly,
   type EngineAssemblyHandle,
 } from './EngineAssemblyBuilder';
@@ -62,6 +64,8 @@ export class EngineViewport {
   private currentConfig: EngineConfig;
   private formaKit: FormaPartKit | null = null;
   private hasUserOrbited = false;
+  private turntableActive = false;
+  private buildStage: BuildStage | 'complete' = 'complete';
   private disposed = false;
 
   private camAnimating = false;
@@ -82,14 +86,14 @@ export class EngineViewport {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(initW, initH);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.96;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0d11);
-    this.scene.fog = new THREE.FogExp2(0x0b0d11, 0.11);
+    this.scene.fog = new THREE.FogExp2(0x0b0d11, 0.085);
 
     this.textures = createProceduralTextures();
 
@@ -98,7 +102,7 @@ export class EngineViewport {
     this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.92;
+    this.scene.environmentIntensity = 0.72;
 
     this.camera = new THREE.PerspectiveCamera(44, initW / initH, 0.05, 45);
     this.camera.position.set(1.55, 0.85, -1.55);
@@ -123,14 +127,14 @@ export class EngineViewport {
     this.flowVisualizer = new FlowVisualizer(this.textures);
     this.engineRoot.add(this.flowVisualizer.root);
 
-    // Post-Processing Composer with Selective HDR Bloom
+    // Selective HDR Bloom: high threshold (1.78) so only EGT glow and exhaust flames bloom
     this.composer = new EffectComposer(this.renderer);
     const renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(initW, initH),
-      0.3,
-      0.32,
-      1.32
+      0.28,
+      0.25,
+      1.78
     );
     const outputPass = new OutputPass();
     this.composer.addPass(renderPass);
@@ -156,20 +160,26 @@ export class EngineViewport {
   }
 
   private setupDynoCellEnvironment(): void {
-    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 2.25);
+    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 1.95);
     this.keyLight.position.set(3.2, 4.5, 2.8);
     this.keyLight.castShadow = true;
-    this.keyLight.shadow.mapSize.set(1024, 1024);
+    this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 0.5;
-    this.keyLight.shadow.camera.far = 14;
+    this.keyLight.shadow.camera.far = 12;
+    this.keyLight.shadow.camera.left = -2.4;
+    this.keyLight.shadow.camera.right = 2.4;
+    this.keyLight.shadow.camera.top = 2.4;
+    this.keyLight.shadow.camera.bottom = -2.4;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.015;
     this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.2);
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.95);
     rimLight.position.set(-3.0, 2.4, -2.6);
     this.scene.add(rimLight);
 
-    const underFill = new THREE.PointLight(0xf59e0b, 0.65, 6);
-    underFill.position.set(0, -0.35, 0.8);
+    const underFill = new THREE.PointLight(0xf59e0b, 0.3, 6);
+    underFill.position.set(0.6, -0.05, 0.4);
     this.scene.add(underFill);
 
     const floorGeo = new THREE.PlaneGeometry(18, 18);
@@ -177,17 +187,13 @@ export class EngineViewport {
     const floorMat = new THREE.MeshStandardMaterial({
       map: this.textures.concreteFloorAlbedo,
       roughnessMap: this.textures.concreteFloorRough,
-      roughness: 0.72,
-      metalness: 0.22,
+      roughness: 0.94,
+      metalness: 0.04,
     });
     const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.position.y = -0.44;
+    floor.position.y = DYNO_FLOOR_Y;
     floor.receiveShadow = true;
     this.scene.add(floor);
-
-    const grid = new THREE.GridHelper(12, 24, 0x2a3547, 0x161c26);
-    grid.position.y = -0.438;
-    this.scene.add(grid);
   }
 
   private handleResize(): void {
@@ -259,21 +265,84 @@ export class EngineViewport {
     }
 
     const specs = getEngineGeometry(config);
-    const pal = createMaterialPalette(config.architecture.blockMaterial, this.textures);
+    const pal = createMaterialPalette(
+      config.architecture.blockMaterial,
+      config.valvetrain.valveCoverFinish ?? 'carbon_weave',
+      this.textures
+    );
     this.palette = pal;
 
     const assembly = buildEngineAssembly(config, specs, pal, this.formaKit);
     assembly.setCutawayMode(this.cutawayMode);
+    assembly.setBuildStage(this.buildStage);
     this.engineRoot.add(assembly.root);
     this.assembly = assembly;
 
     const indEx = buildInductionAndExhaust(config, specs, assembly.anchors, pal, this.formaKit);
     indEx.setCutawayMode(this.cutawayMode);
+    indEx.setBuildStage(this.buildStage);
     this.engineRoot.add(indEx.root);
     this.inductionExhaust = indEx;
 
     this.effects.bindAssembly(indEx.exhaustTips, assembly.anchors);
     this.flowVisualizer.bindCurves(indEx.intakeFlowCurves, indEx.exhaustFlowCurves);
+  }
+
+  public setTurntable(active: boolean): void {
+    this.turntableActive = active;
+    if (active) {
+      this.setCameraPreset('overview');
+    }
+  }
+
+  public setBuildStage(stage: BuildStage | 'complete'): void {
+    this.buildStage = stage;
+    this.assembly?.setBuildStage(stage);
+    this.inductionExhaust?.setBuildStage(stage);
+
+    if (stage === 'complete') return;
+
+    const targetCutaway: CutawayMode = stage === 'internals' ? 'xray' : 'solid';
+    this.setCutawayMode(targetCutaway);
+
+    const r = this.assembly?.anchors.boundingRadius ?? 0.9;
+    const scale = Math.max(0.85, r * 1.15);
+    const rearZ = this.assembly?.anchors.rearZ ?? 0.35;
+    const frontZ = this.assembly?.anchors.frontZ ?? -0.35;
+
+    switch (stage) {
+      case 'block':
+        this.camTargetPos.set(1.22 * scale, 0.56 * scale, -1.05 * scale);
+        this.camTargetLook.set(0, 0.02, 0.05);
+        this.camAnimating = true;
+        break;
+      case 'internals':
+        this.camTargetPos.set(1.06 * scale, 0.34 * scale, 0.06);
+        this.camTargetLook.set(0, 0.04, 0.05);
+        this.camAnimating = true;
+        break;
+      case 'head':
+        this.camTargetPos.set(0.88 * scale, 0.85 * scale, -0.75 * scale);
+        this.camTargetLook.set(0, 0.22, 0);
+        this.camAnimating = true;
+        break;
+      case 'induction':
+        this.camTargetPos.set(1.18 * scale, 0.54 * scale, frontZ - 0.86 * scale);
+        this.camTargetLook.set(0, 0.14, frontZ * 0.4);
+        this.camAnimating = true;
+        break;
+      case 'exhaust':
+        // Rear-quarter hero shot framing the branded muffler & riveted nameplate clearly
+        this.camTargetPos.set(0.82 * scale, 0.16 * scale, rearZ + 1.48 * scale);
+        this.camTargetLook.set(0.14, -0.14, rearZ + 0.85);
+        this.camAnimating = true;
+        break;
+      case 'ecu':
+        this.camTargetPos.set(1.42 * scale, 0.68 * scale, -1.25 * scale);
+        this.camTargetLook.set(0, 0.08, 0.12);
+        this.camAnimating = true;
+        break;
+    }
   }
 
   public setCutawayMode(mode: CutawayMode): void {
@@ -368,6 +437,14 @@ export class EngineViewport {
       if (this.camera.position.distanceTo(this.camTargetPos) < 0.015) {
         this.camAnimating = false;
       }
+    } else if (this.turntableActive && !this.hasUserOrbited) {
+      const ang = dtSec * 0.16;
+      const dx = this.camera.position.x - this.controls.target.x;
+      const dz = this.camera.position.z - this.controls.target.z;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      this.camera.position.x = this.controls.target.x + dx * cosA - dz * sinA;
+      this.camera.position.z = this.controls.target.z + dx * sinA + dz * cosA;
     }
 
     this.controls.update();

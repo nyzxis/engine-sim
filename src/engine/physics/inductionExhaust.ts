@@ -2,6 +2,7 @@ import type {
   DerivedEngineSpecs,
   EngineConfig,
   FaultInjectionState,
+  MufflerBrand,
 } from '../types';
 
 export interface InductionExhaustState {
@@ -58,8 +59,18 @@ export function computeExhaustBackpressurePsi(
 
   const resFactor = config.exhaust.resonator === 'helmholtz_resonator' ? 1.04 : 1.0;
 
-  const mufflerFactor =
-    config.exhaust.muffler === 'chambered_quiet'
+  const brandFactors: Record<MufflerBrand, number> = {
+    oem: 1.42,
+    borla: 1.12,
+    akrapovic: 1.04,
+    yoshimura: 1.04,
+    hks: 1.03,
+    tomei: 0.99,
+    straight_pipe: 0.95,
+  };
+  const mufflerFactor = config.exhaust.mufflerBrand
+    ? brandFactors[config.exhaust.mufflerBrand]
+    : config.exhaust.muffler === 'chambered_quiet'
       ? 1.42
       : config.exhaust.muffler === 'turbo_flow'
         ? 1.16

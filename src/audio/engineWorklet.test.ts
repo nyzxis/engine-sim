@@ -58,7 +58,7 @@ function measureRmsAndBounds(proc: WorkletInstance, blocks = 16): { rms: number;
 }
 
 describe('ApexEngineProcessor DSP stability', () => {
-  it('generates bounded finite stereo audio at idle, midrange, and high-RPM redline with DI + open cannon', () => {
+  it('generates bounded finite stereo audio at idle, midrange, and high-RPM redline across layouts & brands', () => {
     const proc = createWorkletProcessor();
 
     proc.port.onmessage?.({
@@ -69,12 +69,13 @@ describe('ApexEngineProcessor DSP stability', () => {
         firingPhasesDeg: [0, 540, 180, 360],
         bankIndices: [0, 0, 0, 0],
         runnerDelaysSamples: [14, 18, 22, 26],
-        mufflerDamp: 0.12,
+        mufflerDamp: 0.1,
         catDamp: 0.05,
-        pipeDelay1: 62,
-        pipeDelay2: 195,
+        crackleFactor: 1.0,
+        mufflerBrandCode: 6,
         itbIntakeGain: 1.0,
-        mechanicalGain: 0.14,
+        intakeResFreq: 360,
+        mechanicalGain: 0.12,
         hasResonator: false,
         hasDualBankWidth: false,
         isDirectInjection: true,
@@ -86,7 +87,7 @@ describe('ApexEngineProcessor DSP stability', () => {
     for (const [rpm, throttle, boostPsi] of [
       [900, 0.05, -6],
       [4500, 0.55, 8],
-      [9200, 1.0, 22],
+      [9500, 1.0, 22],
     ] as const) {
       proc.port.onmessage?.({
         data: {
@@ -112,6 +113,43 @@ describe('ApexEngineProcessor DSP stability', () => {
 
       const stats = measureRmsAndBounds(proc, 24);
       expect(stats.rms).toBeGreaterThan(0.005);
+      expect(stats.peak).toBeLessThanOrEqual(1.0);
+    }
+
+    // Crossplane V8 & 4-Rotor Rotary stability
+    for (const cfg of [
+      {
+        unitCount: 8,
+        isRotary: false,
+        firingPhasesDeg: [0, 90, 270, 450, 540, 630, 180, 360],
+        bankIndices: [0, 0, 0, 0, 1, 1, 1, 1],
+        runnerDelaysSamples: [12, 16, 20, 24, 12, 16, 20, 24],
+        mufflerDamp: 0.42,
+        mufflerBrandCode: 4,
+        hasDualBankWidth: true,
+        displacementL: 6.2,
+      },
+      {
+        unitCount: 4,
+        isRotary: true,
+        portingStyle: 3,
+        firingPhasesDeg: [0, 90, 180, 270],
+        bankIndices: [0, 0, 0, 0],
+        runnerDelaysSamples: [12, 16, 20, 24],
+        mufflerDamp: 0.1,
+        mufflerBrandCode: 6,
+        hasDualBankWidth: false,
+        displacementL: 2.6,
+      },
+    ]) {
+      proc.port.onmessage?.({
+        data: { type: 'config', catDamp: 0.1, itbIntakeGain: 0.8, intakeResFreq: 280, ...cfg },
+      });
+      proc.port.onmessage?.({
+        data: { type: 'state', rpm: 6200, throttle: 0.9, load: 0.8, running: true },
+      });
+      const stats = measureRmsAndBounds(proc, 24);
+      expect(stats.rms).toBeGreaterThan(0.01);
       expect(stats.peak).toBeLessThanOrEqual(1.0);
     }
   });

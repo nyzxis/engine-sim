@@ -11,10 +11,17 @@ import {
   Wrench,
 } from 'lucide-react';
 import { defaultVAngleForLayout, isRotaryLayout } from '../engine/physics/kinematics';
+import {
+  MUFFLER_BRAND_CATALOG,
+  VALVE_COVER_FINISHES,
+  inferMufflerBrand,
+} from '../engine/presets';
 import type {
   DerivedEngineSpecs,
   EngineConfig,
   EngineLayout,
+  MufflerBrand,
+  ValveCoverFinish,
 } from '../engine/types';
 
 interface BuilderDrawerProps {
@@ -547,6 +554,19 @@ export const BuilderDrawer: React.FC<BuilderDrawerProps> = ({
                       })
                     }
                   />
+                  <SelectField
+                    label="Valve Cover Finish"
+                    value={config.valvetrain.valveCoverFinish ?? 'carbon_weave'}
+                    options={VALVE_COVER_FINISHES.map((f) => ({
+                      value: f.id,
+                      label: `${f.label} (${f.hint})`,
+                    }))}
+                    onChange={(v) =>
+                      update((d) => {
+                        d.valvetrain.valveCoverFinish = v as ValveCoverFinish;
+                      })
+                    }
+                  />
                   <ToggleField
                     label="Variable Valve Timing (VVT)"
                     hint="Widens midrange & top-end VE torque band"
@@ -1046,17 +1066,21 @@ export const BuilderDrawer: React.FC<BuilderDrawerProps> = ({
                 />
 
                 <SelectField
-                  label="Muffler Type"
-                  value={config.exhaust.muffler}
-                  options={[
-                    { value: 'chambered_quiet', label: 'Chambered Quiet Street Muffler' },
-                    { value: 'turbo_flow', label: 'Perforated Turbo-Flow Muffler' },
-                    { value: 'straight_through_cannon', label: 'Straight-Through Titanium Cannon' },
-                    { value: 'straight_pipe_none', label: 'Full Straight Pipe (No Muffler)' },
-                  ]}
+                  label="Muffler Brand & Acoustics"
+                  value={
+                    config.exhaust.mufflerBrand ?? inferMufflerBrand(config.exhaust.muffler)
+                  }
+                  options={MUFFLER_BRAND_CATALOG.map((b) => ({
+                    value: b.id,
+                    label: `${b.name} — ${b.soundNote}`,
+                  }))}
                   onChange={(v) =>
                     update((d) => {
-                      d.exhaust.muffler = v as EngineConfig['exhaust']['muffler'];
+                      const spec =
+                        MUFFLER_BRAND_CATALOG.find((b) => b.id === v) ??
+                        MUFFLER_BRAND_CATALOG[1];
+                      d.exhaust.mufflerBrand = spec.id as MufflerBrand;
+                      d.exhaust.muffler = spec.legacyMuffler;
                     })
                   }
                 />

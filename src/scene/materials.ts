@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { BlockMaterial } from '../engine/types';
-import type { ProceduralTextureSet } from './textures';
+import type { BlockMaterial, ValveCoverFinish } from '../engine/types';
+import type { BrandBadgeKey, ProceduralTextureSet } from './textures';
 
 export interface MaterialPalette {
   block: THREE.MeshStandardMaterial;
@@ -9,10 +9,13 @@ export interface MaterialPalette {
   headXray: THREE.MeshPhysicalMaterial;
   valveCover: THREE.MeshStandardMaterial;
   valveCoverXray: THREE.MeshPhysicalMaterial;
+  timingCover: THREE.MeshStandardMaterial;
+  timingCoverXray: THREE.MeshPhysicalMaterial;
   oilPan: THREE.MeshStandardMaterial;
   oilPanXray: THREE.MeshPhysicalMaterial;
   steelMachined: THREE.MeshStandardMaterial;
   steelDarkForged: THREE.MeshStandardMaterial;
+  gunmetalGear: THREE.MeshStandardMaterial;
   pistonAlum: THREE.MeshStandardMaterial;
   rotorIron: THREE.MeshStandardMaterial;
   apexSeal: THREE.MeshStandardMaterial;
@@ -26,11 +29,20 @@ export interface MaterialPalette {
   exhaustHeader: THREE.MeshStandardMaterial;
   exhaustPipe: THREE.MeshStandardMaterial;
   exhaustTitaniumTip: THREE.MeshStandardMaterial;
+  mufflerCarbon: THREE.MeshStandardMaterial;
+  mufflerStainless: THREE.MeshStandardMaterial;
+  mufflerRawTi: THREE.MeshStandardMaterial;
+  mufflerOemSteel: THREE.MeshStandardMaterial;
+  mufflerBadgeMats: Record<BrandBadgeKey, THREE.MeshStandardMaterial>;
+  knCottonFilter: THREE.MeshStandardMaterial;
   turboCompressor: THREE.MeshStandardMaterial;
   turboCompressorXray: THREE.MeshPhysicalMaterial;
   turboTurbine: THREE.MeshStandardMaterial;
+  turboPlaqueMat: THREE.MeshStandardMaterial;
   dynoFrame: THREE.MeshStandardMaterial;
   dynoDrum: THREE.MeshStandardMaterial;
+  dynoCaliperRed: THREE.MeshStandardMaterial;
+  caliperBadgeMat: THREE.MeshStandardMaterial;
   braidedLine: THREE.MeshStandardMaterial;
   siliconeCoupler: THREE.MeshStandardMaterial;
   coilPack: THREE.MeshStandardMaterial;
@@ -41,17 +53,18 @@ export interface MaterialPalette {
 
 export function createMaterialPalette(
   blockMatType: BlockMaterial,
+  valveCoverFinish: ValveCoverFinish,
   textures: ProceduralTextureSet
 ): MaterialPalette {
   const blockColor =
     blockMatType === 'cast_iron'
       ? 0x2c3038
       : blockMatType === 'billet_aluminum'
-        ? 0xa1aab8
-        : 0x737d8c;
+        ? 0x949eae
+        : 0x6c7584;
   const blockRough =
-    blockMatType === 'cast_iron' ? 0.72 : blockMatType === 'billet_aluminum' ? 0.25 : 0.42;
-  const blockMetal = blockMatType === 'cast_iron' ? 0.65 : 0.88;
+    blockMatType === 'cast_iron' ? 0.72 : blockMatType === 'billet_aluminum' ? 0.28 : 0.44;
+  const blockMetal = blockMatType === 'cast_iron' ? 0.65 : 0.86;
   const isBillet = blockMatType === 'billet_aluminum';
 
   const block = new THREE.MeshStandardMaterial({
@@ -90,19 +103,80 @@ export function createMaterialPalette(
     side: THREE.DoubleSide,
   });
 
-  const valveCover = new THREE.MeshStandardMaterial({
-    map: textures.carbonAlbedo,
-    bumpMap: textures.carbonBump,
-    bumpScale: 0.0028,
-    roughness: 0.32,
-    metalness: 0.36,
-  });
+  const vcProps: THREE.MeshStandardMaterialParameters =
+    valveCoverFinish === 'crinkle_red'
+      ? {
+          color: 0xa91d24,
+          bumpMap: textures.crinkleCoatBump,
+          bumpScale: 0.004,
+          roughness: 0.76,
+          metalness: 0.12,
+        }
+      : valveCoverFinish === 'spoon_yellow'
+        ? {
+            color: 0xd4a216,
+            bumpMap: textures.crinkleCoatBump,
+            bumpScale: 0.0038,
+            roughness: 0.64,
+            metalness: 0.16,
+          }
+        : valveCoverFinish === 'matte_black'
+          ? {
+              color: 0x1c2028,
+              bumpMap: textures.crinkleCoatBump,
+              bumpScale: 0.004,
+              roughness: 0.78,
+              metalness: 0.18,
+            }
+          : valveCoverFinish === 'billet_silver'
+            ? {
+                color: 0x9ea8b6,
+                bumpMap: textures.billetSwirlBump,
+                bumpScale: 0.0022,
+                roughness: 0.28,
+                metalness: 0.9,
+              }
+            : valveCoverFinish === 'wrinkle_blue'
+              ? {
+                  color: 0x1d4d8f,
+                  bumpMap: textures.crinkleCoatBump,
+                  bumpScale: 0.0038,
+                  roughness: 0.72,
+                  metalness: 0.15,
+                }
+              : {
+                  map: textures.carbonAlbedo,
+                  bumpMap: textures.carbonBump,
+                  bumpScale: 0.0028,
+                  roughness: 0.28,
+                  metalness: 0.34,
+                };
+
+  const valveCover = new THREE.MeshStandardMaterial(vcProps);
 
   const valveCoverXray = new THREE.MeshPhysicalMaterial({
     color: 0xf59e0b,
     transparent: true,
     opacity: 0.14,
     roughness: 0.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const timingCover = new THREE.MeshStandardMaterial({
+    color: 0x76808f,
+    roughness: 0.4,
+    metalness: 0.82,
+    bumpMap: textures.castMetalBump,
+    bumpScale: 0.0032,
+  });
+
+  const timingCoverXray = new THREE.MeshPhysicalMaterial({
+    color: 0x93c5fd,
+    transparent: true,
+    opacity: 0.15,
+    roughness: 0.16,
+    metalness: 0.1,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -138,6 +212,14 @@ export function createMaterialPalette(
     metalness: 0.88,
     bumpMap: textures.castMetalBump,
     bumpScale: 0.002,
+  });
+
+  const gunmetalGear = new THREE.MeshStandardMaterial({
+    color: 0x3b4656,
+    roughness: 0.3,
+    metalness: 0.88,
+    bumpMap: textures.billetSwirlBump,
+    bumpScale: 0.0012,
   });
 
   const pistonAlum = new THREE.MeshStandardMaterial({
@@ -193,9 +275,9 @@ export function createMaterialPalette(
   });
 
   const chromePipe = new THREE.MeshStandardMaterial({
-    color: 0xdbe4ee,
-    roughness: 0.16,
-    metalness: 0.95,
+    color: 0xaeb8c5,
+    roughness: 0.25,
+    metalness: 0.9,
   });
 
   const intercoolerFin = new THREE.MeshStandardMaterial({
@@ -224,14 +306,67 @@ export function createMaterialPalette(
 
   const exhaustTitaniumTip = new THREE.MeshStandardMaterial({
     map: textures.titaniumHeatAlbedo,
-    roughness: 0.2,
+    roughness: 0.22,
     metalness: 0.92,
   });
 
+  const mufflerCarbon = new THREE.MeshStandardMaterial({
+    map: textures.carbonAlbedo,
+    bumpMap: textures.carbonBump,
+    bumpScale: 0.003,
+    roughness: 0.26,
+    metalness: 0.34,
+  });
+
+  const mufflerStainless = new THREE.MeshStandardMaterial({
+    color: 0xb6c0cc,
+    roughness: 0.2,
+    metalness: 0.93,
+  });
+
+  const mufflerRawTi = new THREE.MeshStandardMaterial({
+    color: 0xa79c8e,
+    roughness: 0.32,
+    metalness: 0.9,
+    bumpMap: textures.billetSwirlBump,
+    bumpScale: 0.001,
+  });
+
+  const mufflerOemSteel = new THREE.MeshStandardMaterial({
+    color: 0x5c6470,
+    roughness: 0.62,
+    metalness: 0.76,
+    bumpMap: textures.castMetalBump,
+    bumpScale: 0.0025,
+  });
+
+  const makeBadgeMat = (key: BrandBadgeKey): THREE.MeshStandardMaterial =>
+    new THREE.MeshStandardMaterial({
+      map: textures.mufflerBadges[key],
+      roughness: 0.34,
+      metalness: 0.58,
+    });
+
+  const mufflerBadgeMats: Record<BrandBadgeKey, THREE.MeshStandardMaterial> = {
+    akrapovic: makeBadgeMat('akrapovic'),
+    hks: makeBadgeMat('hks'),
+    tomei: makeBadgeMat('tomei'),
+    yoshimura: makeBadgeMat('yoshimura'),
+    borla: makeBadgeMat('borla'),
+  };
+
+  const knCottonFilter = new THREE.MeshStandardMaterial({
+    map: textures.knFilterAlbedo,
+    bumpMap: textures.knFilterBump,
+    bumpScale: 0.0055,
+    roughness: 0.86,
+    metalness: 0.08,
+  });
+
   const turboCompressor = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.22,
-    metalness: 0.92,
+    color: 0xb8c2cf,
+    roughness: 0.26,
+    metalness: 0.9,
     bumpMap: textures.castMetalBump,
     bumpScale: 0.0018,
   });
@@ -267,6 +402,24 @@ export function createMaterialPalette(
     metalness: 0.86,
   });
 
+  const dynoCaliperRed = new THREE.MeshStandardMaterial({
+    color: 0xb91c1c,
+    roughness: 0.34,
+    metalness: 0.32,
+  });
+
+  const turboPlaqueMat = new THREE.MeshStandardMaterial({
+    map: textures.turboPlaqueAlbedo,
+    roughness: 0.35,
+    metalness: 0.65,
+  });
+
+  const caliperBadgeMat = new THREE.MeshStandardMaterial({
+    map: textures.caliperBadgeAlbedo,
+    roughness: 0.36,
+    metalness: 0.25,
+  });
+
   const braidedLine = new THREE.MeshStandardMaterial({
     color: 0xb0bac8,
     roughness: 0.38,
@@ -276,9 +429,9 @@ export function createMaterialPalette(
   });
 
   const siliconeCoupler = new THREE.MeshStandardMaterial({
-    color: 0x0284c7,
-    roughness: 0.26,
-    metalness: 0.08,
+    color: 0x162944,
+    roughness: 0.48,
+    metalness: 0.06,
   });
 
   const coilPack = new THREE.MeshStandardMaterial({
@@ -302,10 +455,13 @@ export function createMaterialPalette(
     headXray,
     valveCover,
     valveCoverXray,
+    timingCover,
+    timingCoverXray,
     oilPan,
     oilPanXray,
     steelMachined,
     steelDarkForged,
+    gunmetalGear,
     pistonAlum,
     rotorIron,
     apexSeal,
@@ -319,11 +475,24 @@ export function createMaterialPalette(
     exhaustHeader,
     exhaustPipe,
     exhaustTitaniumTip,
+    mufflerCarbon,
+    mufflerStainless,
+    mufflerRawTi,
+    mufflerOemSteel,
+    mufflerBadgeMats.akrapovic,
+    mufflerBadgeMats.hks,
+    mufflerBadgeMats.tomei,
+    mufflerBadgeMats.yoshimura,
+    mufflerBadgeMats.borla,
+    knCottonFilter,
     turboCompressor,
     turboCompressorXray,
     turboTurbine,
+    turboPlaqueMat,
     dynoFrame,
     dynoDrum,
+    dynoCaliperRed,
+    caliperBadgeMat,
     braidedLine,
     siliconeCoupler,
     coilPack,
@@ -337,10 +506,13 @@ export function createMaterialPalette(
     headXray,
     valveCover,
     valveCoverXray,
+    timingCover,
+    timingCoverXray,
     oilPan,
     oilPanXray,
     steelMachined,
     steelDarkForged,
+    gunmetalGear,
     pistonAlum,
     rotorIron,
     apexSeal,
@@ -354,11 +526,20 @@ export function createMaterialPalette(
     exhaustHeader,
     exhaustPipe,
     exhaustTitaniumTip,
+    mufflerCarbon,
+    mufflerStainless,
+    mufflerRawTi,
+    mufflerOemSteel,
+    mufflerBadgeMats,
+    knCottonFilter,
     turboCompressor,
     turboCompressorXray,
     turboTurbine,
+    turboPlaqueMat,
     dynoFrame,
     dynoDrum,
+    dynoCaliperRed,
+    caliperBadgeMat,
     braidedLine,
     siliconeCoupler,
     coilPack,
