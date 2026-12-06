@@ -61,6 +61,7 @@ function makeDistortionCurve(amount = 18): Float32Array<ArrayBuffer> {
 export class EngineAudio {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private stereoPanner: StereoPannerNode | null = null;
   private roomSendGain: GainNode | null = null;
 
   private workletNode: AudioWorkletNode | null = null;
@@ -86,6 +87,9 @@ export class EngineAudio {
 
   private scOsc1: OscillatorNode | null = null;
   private scOsc2: OscillatorNode | null = null;
+  private scFilter: BiquadFilterNode | null = null;
+  private scNoiseFilter: BiquadFilterNode | null = null;
+  private scNoiseGain: GainNode | null = null;
   private scGain: GainNode | null = null;
 
   private starterOsc: OscillatorNode | null = null;
@@ -236,7 +240,14 @@ export class EngineAudio {
     compressor.release.value = 0.16;
 
     this.masterGain.connect(compressor);
-    compressor.connect(ctx.destination);
+    if (typeof ctx.createStereoPanner === 'function') {
+      this.stereoPanner = ctx.createStereoPanner();
+      this.stereoPanner.pan.value = 0;
+      compressor.connect(this.stereoPanner);
+      this.stereoPanner.connect(ctx.destination);
+    } else {
+      compressor.connect(ctx.destination);
+    }
 
     const convolver = ctx.createConvolver();
     convolver.buffer = createDynoRoomImpulse(ctx);
@@ -282,9 +293,12 @@ export class EngineAudio {
 
     this.turboWhistleOsc = ctx.createOscillator();
     this.turboWhistleOsc.type = 'sine';
+    const whistleLp = ctx.createBiquadFilter();
+    whistleLp.type = 'lowpass';
+    whistleLp.frequency.value = 5200;
     this.turboWhistleGain = ctx.createGain();
     this.turboWhistleGain.gain.value = 0;
-    this.turboWhistleOsc.connect(this.turboWhistleGain).connect(this.masterGain);
+    this.turboWhistleOsc.connect(whistleLp).connect(this.turboWhistleGain).connect(this.masterGain);
     this.turboWhistleOsc.start();
 
     const turboNoiseSrc = ctx.createBufferSource();
@@ -292,11 +306,12 @@ export class EngineAudio {
     turboNoiseSrc.loop = true;
     this.turboNoiseFilter = ctx.createBiquadFilter();
     this.turboNoiseFilter.type = 'bandpass';
-    this.turboNoiseFilter.frequency.value = 2600;
-    this.turboNoiseFilter.Q.value = 2.1;
+    this.turboNoiseFilter.frequency.value = 2400;
+    this.turboNoiseFilter.Q.value = 9.5;
     this.turboNoiseGain = ctx.createGain();
     this.turboNoiseGain.gain.value = 0;
     turboNoiseSrc.connect(this.turboNoiseFilter).connect(this.turboNoiseGain).connect(this.masterGain);
+    this.turboNoiseGain.connect(this.roomSendGain);
     turboNoiseSrc.start();
 
     const screamerSrc = ctx.createBufferSource();
@@ -313,21 +328,33 @@ export class EngineAudio {
     screamerSrc.start();
 
     this.scOsc1 = ctx.createOscillator();
-    this.scOsc1.type = 'sawtooth';
+    this.scOsc1.type = 'triangle';
     this.scOsc2 = ctx.createOscillator();
-    this.scOsc2.type = 'triangle';
-    const scFilter = ctx.createBiquadFilter();
-    scFilter.type = 'bandpass';
-    scFilter.frequency.value = 1550;
-    scFilter.Q.value = 1.8;
+    this.scOsc2.type = 'sine';
+    this.scFilter = ctx.createBiquadFilter();
+    this.scFilter.type = 'bandpass';
+    this.scFilter.frequency.value = 1450;
+    this.scFilter.Q.value = 2.2;
     this.scGain = ctx.createGain();
     this.scGain.gain.value = 0;
-    this.scOsc1.connect(scFilter);
-    this.scOsc2.connect(scFilter);
-    scFilter.connect(this.scGain).connect(this.masterGain);
+    this.scOsc1.connect(this.scFilter);
+    this.scOsc2.connect(this.scFilter);
+    this.scFilter.connect(this.scGain).connect(this.masterGain);
     this.scGain.connect(this.roomSendGain);
     this.scOsc1.start();
     this.scOsc2.start();
+
+    const scNoiseSrc = ctx.createBufferSource();
+    scNoiseSrc.buffer = this.noiseBuffer;
+    scNoiseSrc.loop = true;
+    this.scNoiseFilter = ctx.createBiquadFilter();
+    this.scNoiseFilter.type = 'bandpass';
+    this.scNoiseFilter.frequency.value = 1800;
+    this.scNoiseFilter.Q.value = 3.2;
+    this.scNoiseGain = ctx.createGain();
+    this.scNoiseGain.gain.value = 0;
+    scNoiseSrc.connect(this.scNoiseFilter).connect(this.scNoiseGain).connect(this.masterGain);
+    scNoiseSrc.start();
 
     this.starterOsc = ctx.createOscillator();
     this.starterOsc.type = 'sawtooth';
@@ -440,6 +467,7 @@ export class EngineAudio {
       hasDualBankWidth: specs.bankCount > 1,
       isDirectInjection: config.ecu.fuelSystem === 'direct_injection',
       camLopeFactor,
+      displacementL: specs.displacementL,
     });
   }
 
@@ -448,10 +476,14 @@ export class EngineAudio {
     specs: DerivedEngineSpecs,
     t: TelemetryFrame,
     dtSec = 0.016,
-    spatial: { exhaustBias: number; intakeBias: number } = { exhaustBias: 1, intakeBias: 1 }
+    spatial: { exhaustBias: number; intakeBias: number; pan?: number } = { exhaustBias: 1, intakeBias: 1, pan: 0 }
   ): void {
     if (!this.ctx || !this.unlocked || !this.masterGain) return;
     const now = this.ctx.currentTime;
+
+    if (this.stereoPanner && typeof spatial.pan === 'number') {
+      this.stereoPanner.pan.setTargetAtTime(spatial.pan, now, 0.05);
+    }
 
     const exhaustMix = this.mixer.exhaust * spatial.exhaustBias;
     const intakeMix = this.mixer.intake * spatial.intakeBias;
@@ -533,18 +565,18 @@ export class EngineAudio {
       0.04
     );
 
-    // Turbocharger Spool, Aero Flow & External Screamer Pipe
+    // Turbocharger Spool (narrowband Q=10 aero noise + soft capped harmonic), Flow & Screamer
     if (specs.hasTurbo && t.turboRpm > 10000 && !t.seized) {
       const turboNorm = Math.min(1, t.turboRpm / 165000);
-      this.turboWhistleOsc?.frequency.setTargetAtTime(1750 + turboNorm * 6200, now, 0.03);
+      this.turboWhistleOsc?.frequency.setTargetAtTime(1400 + turboNorm * 3800, now, 0.03);
       this.turboWhistleGain?.gain.setTargetAtTime(
-        Math.pow(turboNorm, 1.45) * 0.055 * boostMix,
+        Math.pow(turboNorm, 1.5) * 0.013 * boostMix,
         now,
         0.04
       );
-      this.turboNoiseFilter?.frequency.setTargetAtTime(1800 + turboNorm * 3800, now, 0.04);
+      this.turboNoiseFilter?.frequency.setTargetAtTime(1350 + turboNorm * 4300, now, 0.03);
       this.turboNoiseGain?.gain.setTargetAtTime(
-        Math.pow(turboNorm, 1.2) * (0.045 + t.throttle * 0.115) * boostMix,
+        Math.pow(turboNorm, 1.15) * (0.065 + t.throttle * 0.135) * boostMix,
         now,
         0.04
       );
@@ -561,23 +593,31 @@ export class EngineAudio {
       this.screamerGain?.gain.setTargetAtTime(0, now, 0.04);
     }
 
-    // Supercharger Whine
+    // Supercharger Whine (dynamically tracked bandpass + lobe-mesh harmonic + rotor air)
     if (specs.hasSupercharger && t.superchargerRpm > 700 && !t.seized) {
       const scNorm = Math.min(1.15, t.superchargerRpm / 18000);
       const isTwinScrew =
         config.induction.aspiration === 'supercharger_twin_screw' ||
         (config.induction.aspiration === 'twincharged' &&
           config.induction.supercharger.type === 'twin_screw');
-      const scBaseFreq = (isTwinScrew ? 460 : 320) + scNorm * 2650;
+      const scBaseFreq = (isTwinScrew ? 440 : 310) + scNorm * 2400;
       this.scOsc1?.frequency.setTargetAtTime(scBaseFreq, now, 0.02);
-      this.scOsc2?.frequency.setTargetAtTime(scBaseFreq * 2.0, now, 0.02);
+      this.scOsc2?.frequency.setTargetAtTime(scBaseFreq * (isTwinScrew ? 1.5 : 2.0), now, 0.02);
+      this.scFilter?.frequency.setTargetAtTime(scBaseFreq * 1.15, now, 0.02);
+      this.scNoiseFilter?.frequency.setTargetAtTime(scBaseFreq * 1.35, now, 0.03);
       this.scGain?.gain.setTargetAtTime(
-        (0.018 + scNorm * 0.075) * (0.28 + 0.72 * t.throttle) * boostMix,
+        (0.014 + scNorm * 0.058) * (0.28 + 0.72 * t.throttle) * boostMix,
+        now,
+        0.03
+      );
+      this.scNoiseGain?.gain.setTargetAtTime(
+        (0.018 + scNorm * 0.042) * (0.25 + 0.75 * t.throttle) * boostMix,
         now,
         0.03
       );
     } else {
       this.scGain?.gain.setTargetAtTime(0, now, 0.04);
+      this.scNoiseGain?.gain.setTargetAtTime(0, now, 0.04);
     }
 
     // Starter Motor Crank
@@ -741,19 +781,32 @@ export class EngineAudio {
   }
 
   private triggerKnockPing(intensity: number): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(3600 + Math.random() * 900, now);
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.12 * intensity, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    // Sharp 11 ms bandpass noise detonation snap + faint 8 ms damped block knock (zero coin-cling ring)
+    const snap = this.ctx.createBufferSource();
+    snap.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(5800 + Math.random() * 1800, now);
+    bp.Q.value = 4.5;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.14 * intensity, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.011);
+    snap.connect(bp).connect(nGain).connect(this.masterGain);
+    snap.start(now, Math.random() * 1.5, 0.015);
+    snap.stop(now + 0.015);
 
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.05);
+    const thud = this.ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(1050, now);
+    const tGain = this.ctx.createGain();
+    tGain.gain.setValueAtTime(0.035 * intensity, now);
+    tGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.008);
+    thud.connect(tGain).connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.01);
   }
 
   private triggerStarterStallClunk(): void {

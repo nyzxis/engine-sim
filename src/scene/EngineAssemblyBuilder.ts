@@ -5,6 +5,7 @@ import type {
   DerivedEngineSpecs,
   EngineConfig,
 } from '../engine/types';
+import { createKitMesh, type FormaPartKit } from './FormaKit';
 import type { MaterialPalette } from './materials';
 
 export interface EnginePortAnchor {
@@ -72,103 +73,13 @@ export interface EngineAssemblyHandle {
   dispose: () => void;
 }
 
-function createHelicalSpringGeometry(
-  coilRadius: number,
-  wireRadius: number,
-  height: number,
-  turns = 3.5
-): THREE.TubeGeometry {
-  const pts: THREE.Vector3[] = [];
-  const totalPts = 36;
-  for (let i = 0; i <= totalPts; i++) {
-    const t = i / totalPts;
-    const ang = t * Math.PI * 2 * turns;
-    pts.push(
-      new THREE.Vector3(
-        Math.cos(ang) * coilRadius,
-        t * height,
-        Math.sin(ang) * coilRadius
-      )
-    );
-  }
-  const curve = new THREE.CatmullRomCurve3(pts);
-  return new THREE.TubeGeometry(curve, 36, wireRadius, 6, false);
-}
-
-function createTeardropCounterweightGeometry(crankR: number): THREE.ExtrudeGeometry {
-  const s = new THREE.Shape();
-  const rInner = 0.022;
-  const rOuter = crankR + 0.036;
-  s.absarc(0, 0, rInner, 0, Math.PI, false);
-  s.lineTo(-rOuter * 0.65, -rOuter);
-  s.quadraticCurveTo(0, -rOuter * 1.18, rOuter * 0.65, -rOuter);
-  s.closePath();
-  const geo = new THREE.ExtrudeGeometry(s, {
-    depth: 0.012,
-    bevelEnabled: true,
-    bevelThickness: 0.002,
-    bevelSize: 0.002,
-    bevelSegments: 2,
-  });
-  geo.translate(0, 0, -0.006);
-  return geo;
-}
-
-function createRotaryEpitrochoidShape(e: number, R: number): THREE.Shape {
-  const outerShape = new THREE.Shape();
-  const outerPad = Math.max(0.045, R * 0.28);
-  const steps = 96;
-  for (let i = 0; i <= steps; i++) {
-    const t = (i / steps) * Math.PI * 2;
-    const rib = 1 + 0.035 * Math.cos(t * 24);
-    const x = e * Math.cos(3 * t) + (R + outerPad * rib) * Math.cos(t);
-    const y = e * Math.sin(3 * t) + (R + outerPad * rib) * Math.sin(t);
-    if (i === 0) outerShape.moveTo(x, y);
-    else outerShape.lineTo(x, y);
-  }
-  outerShape.closePath();
-
-  const innerHole = new THREE.Path();
-  for (let i = 0; i <= steps; i++) {
-    const t = (i / steps) * Math.PI * 2;
-    const x = e * Math.cos(3 * t) + R * Math.cos(t);
-    const y = e * Math.sin(3 * t) + R * Math.sin(t);
-    if (i === 0) innerHole.moveTo(x, y);
-    else innerHole.lineTo(x, y);
-  }
-  innerHole.closePath();
-  outerShape.holes.push(innerHole);
-  return outerShape;
-}
-
-function createReuleauxRotorShape(R: number): THREE.Shape {
-  const shape = new THREE.Shape();
-  const angles = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3];
-  const segsPerFace = 16;
-
-  for (let f = 0; f < 3; f++) {
-    const a0 = angles[f];
-    const a1 = angles[(f + 1) % 3] + (f === 2 ? Math.PI * 2 : 0);
-    for (let s = 0; s <= segsPerFace; s++) {
-      if (f > 0 && s === 0) continue;
-      const frac = s / segsPerFace;
-      const ang = a0 + (a1 - a0) * frac;
-      const flank = Math.sin(frac * Math.PI);
-      const rad = R * (0.985 - 0.36 * flank);
-      const x = rad * Math.cos(ang);
-      const y = rad * Math.sin(ang);
-      if (f === 0 && s === 0) shape.moveTo(x, y);
-      else shape.lineTo(x, y);
-    }
-  }
-  shape.closePath();
-  return shape;
-}
+const VALVE_SPRING_HEIGHT_M = 0.034;
 
 export function buildEngineAssembly(
   config: EngineConfig,
   specs: DerivedEngineSpecs,
-  pal: MaterialPalette
+  pal: MaterialPalette,
+  kit: FormaPartKit
 ): EngineAssemblyHandle {
   const root = new THREE.Group();
   const geometriesToDispose: THREE.BufferGeometry[] = [];
@@ -209,107 +120,64 @@ export function buildEngineAssembly(
 
   // --- Crankshaft / Eccentric Shaft Backbone ---
   const shaftGeo = trackGeo(
-    new THREE.CylinderGeometry(0.022, 0.022, engineLen + 0.18, 22)
+    new THREE.CylinderGeometry(0.021, 0.021, engineLen + 0.18, 20)
   );
   shaftGeo.rotateX(Math.PI / 2);
   const shaftMesh = new THREE.Mesh(shaftGeo, pal.steelMachined);
   shaftMesh.position.z = midZ;
   crankGroup.add(shaftMesh);
 
-  // Sculpted Spoked Flywheel + Perimeter Ring Gear Teeth
+  // --- Sculpted Involute Starter Ring Flywheel (Forma CAD) ---
   const fwRadius = Math.max(0.125, boreM * 1.48);
-  const fwRimGeo = trackGeo(new THREE.TorusGeometry(fwRadius * 0.88, 0.018, 10, 36));
-  const fwRim = new THREE.Mesh(fwRimGeo, pal.steelDarkForged);
-  fwRim.position.z = rearZ + 0.04;
-  crankGroup.add(fwRim);
+  const flywheelMesh = createKitMesh(
+    kit,
+    'flywheel_ring',
+    pal.steelDarkForged,
+    fwRadius * 2,
+    fwRadius * 2,
+    0.032 / 0.18
+  );
+  flywheelMesh.position.z = rearZ + 0.04;
+  crankGroup.add(flywheelMesh);
 
-  const fwDiscGeo = trackGeo(new THREE.CylinderGeometry(fwRadius * 0.82, fwRadius * 0.82, 0.016, 28));
-  fwDiscGeo.rotateX(Math.PI / 2);
-  const fwDisc = new THREE.Mesh(fwDiscGeo, pal.steelMachined);
-  fwDisc.position.z = rearZ + 0.04;
-  crankGroup.add(fwDisc);
+  // --- Starter Motor + Solenoid (Forma CAD) ---
+  const starterMesh = createKitMesh(kit, 'accessory_starter', pal.steelDarkForged, 0.11, 0.11, 0.17);
+  starterMesh.position.set(fwRadius + 0.036, -0.04, rearZ - 0.03);
+  starterMesh.castShadow = true;
+  root.add(starterMesh);
 
-  const toothGeo = trackGeo(new THREE.BoxGeometry(0.012, 0.018, 0.024));
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    const t = new THREE.Mesh(toothGeo, i % 4 === 0 ? pal.anodizedAmber : pal.steelMachined);
-    t.position.set(Math.cos(a) * fwRadius, Math.sin(a) * fwRadius, rearZ + 0.04);
-    t.rotation.z = a;
-    crankGroup.add(t);
-  }
-
-  // Starter motor + Solenoid pig-back cylinder
-  const starterGroup = new THREE.Group();
-  const starterBodyGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.16, 18));
-  starterBodyGeo.rotateX(Math.PI / 2);
-  const starterBody = new THREE.Mesh(starterBodyGeo, pal.steelDarkForged);
-  starterBody.position.set(fwRadius + 0.032, -0.055, rearZ - 0.05);
-  starterGroup.add(starterBody);
-
-  const solenoidGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.11, 14));
-  solenoidGeo.rotateX(Math.PI / 2);
-  const solenoid = new THREE.Mesh(solenoidGeo, pal.anodizedAmber);
-  solenoid.position.set(fwRadius + 0.032, -0.008, rearZ - 0.04);
-  starterGroup.add(solenoid);
-
-  const pinionGeo = trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.04, 14));
-  pinionGeo.rotateX(Math.PI / 2);
-  const pinion = new THREE.Mesh(pinionGeo, pal.steelMachined);
-  pinion.position.set(fwRadius + 0.032, -0.055, rearZ + 0.04);
-  starterGroup.add(pinion);
-  root.add(starterGroup);
-
-  // Front Harmonic Balancer Pulley + Spoke Ribs
+  // --- Front Harmonic Balancer Pulley (Forma CAD) ---
   const frontPulleyRadius = Math.max(0.058, boreM * 0.72);
-  const frontPulleyRimGeo = trackGeo(
-    new THREE.TorusGeometry(frontPulleyRadius * 0.85, 0.014, 10, 28)
+  const frontPulley = createKitMesh(
+    kit,
+    'crank_pulley',
+    pal.anodizedAmber,
+    frontPulleyRadius * 2,
+    frontPulleyRadius * 2,
+    0.032 / 0.26
   );
-  const frontPulleyRim = new THREE.Mesh(frontPulleyRimGeo, pal.anodizedAmber);
-  frontPulleyRim.position.z = frontZ - 0.04;
-  crankGroup.add(frontPulleyRim);
-
-  const frontHubGeo = trackGeo(
-    new THREE.CylinderGeometry(frontPulleyRadius * 0.45, frontPulleyRadius * 0.45, 0.03, 18)
-  );
-  frontHubGeo.rotateX(Math.PI / 2);
-  const frontHub = new THREE.Mesh(frontHubGeo, pal.steelDarkForged);
-  frontHub.position.z = frontZ - 0.04;
-  crankGroup.add(frontHub);
-
-  const spokeGeo = trackGeo(new THREE.BoxGeometry(frontPulleyRadius * 1.5, 0.012, 0.018));
-  for (let s = 0; s < 3; s++) {
-    const sp = new THREE.Mesh(spokeGeo, pal.anodizedAmber);
-    sp.position.z = frontZ - 0.04;
-    sp.rotation.z = (s * Math.PI) / 3;
-    crankGroup.add(sp);
-  }
+  frontPulley.position.z = frontZ - 0.04;
+  crankGroup.add(frontPulley);
 
   const frontCrankPulleyPos = new THREE.Vector3(0, 0, frontZ - 0.04);
 
-  // Alternator, Water Pump & Belt Tensioner
-  const altPulleyGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.034, 0.026, 20));
-  altPulleyGeo.rotateX(Math.PI / 2);
-  const altPulley = new THREE.Mesh(altPulleyGeo, pal.steelMachined);
+  // --- Alternator, Water Pump & Belt Tensioner (Forma CAD + Dynamic Belt) ---
+  const altPulley = createKitMesh(kit, 'crank_pulley', pal.steelMachined, 0.068, 0.068, 0.026 / 0.26);
   altPulley.position.set(0.15, 0.04, frontZ - 0.04);
   root.add(altPulley);
   accessorySpinners.push({ mesh: altPulley, mult: 2.1 });
 
-  const altBodyGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.056, 0.095, 18));
-  altBodyGeo.rotateX(Math.PI / 2);
-  const altBody = new THREE.Mesh(altBodyGeo, pal.head);
+  const altBody = createKitMesh(kit, 'accessory_alternator', pal.head, 0.115, 0.115, 0.105);
   altBody.position.set(0.15, 0.04, frontZ + 0.04);
+  altBody.castShadow = true;
   root.add(altBody);
 
-  const wpPulleyGeo = trackGeo(new THREE.CylinderGeometry(0.042, 0.042, 0.024, 20));
-  wpPulleyGeo.rotateX(Math.PI / 2);
-  const wpPulley = new THREE.Mesh(wpPulleyGeo, pal.steelMachined);
+  const wpPulley = createKitMesh(kit, 'crank_pulley', pal.steelMachined, 0.084, 0.084, 0.024 / 0.26);
   wpPulley.position.set(-0.13, 0.06, frontZ - 0.04);
   root.add(wpPulley);
   accessorySpinners.push({ mesh: wpPulley, mult: 1.5 });
 
-  const tensionerGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.022, 16));
-  tensionerGeo.rotateX(Math.PI / 2);
-  const tensioner = new THREE.Mesh(tensionerGeo, pal.anodizedBlue);
+  const tensioner = createKitMesh(kit, 'crank_pulley', pal.anodizedBlue, 0.046, 0.046, 0.024 / 0.26);
   tensioner.position.set(0.04, 0.115, frontZ - 0.04);
   root.add(tensioner);
   accessorySpinners.push({ mesh: tensioner, mult: 2.8 });
@@ -326,24 +194,14 @@ export function buildEngineAssembly(
   const beltGeo = trackGeo(new THREE.TubeGeometry(beltCurve, 44, 0.0085, 6, true));
   root.add(new THREE.Mesh(beltGeo, pal.rubberBelt));
 
-  // Rear Eddy-Current Dyno Brake Unit & Test Stand
+  // --- Rear Finned Eddy-Current Dyno Brake Unit & Test Stand (Forma CAD) ---
   const standGroup = new THREE.Group();
   const baseFloorY = -(crankR + 0.26);
   const drumRadius = Math.max(0.19, fwRadius * 1.42);
-  const drumGeo = trackGeo(new THREE.CylinderGeometry(drumRadius, drumRadius, 0.24, 30));
-  drumGeo.rotateX(Math.PI / 2);
-  const drumMesh = new THREE.Mesh(drumGeo, pal.dynoDrum);
+  const drumMesh = createKitMesh(kit, 'dyno_brake_drum', pal.dynoDrum, drumRadius * 2, drumRadius * 2, 0.25);
   drumMesh.position.set(0, 0, rearZ + 0.34);
   drumMesh.castShadow = true;
   standGroup.add(drumMesh);
-
-  // Cooling fin rings on dyno brake drum
-  const drumFinGeo = trackGeo(new THREE.TorusGeometry(drumRadius * 1.02, 0.008, 6, 30));
-  for (let f = -1; f <= 1; f++) {
-    const df = new THREE.Mesh(drumFinGeo, pal.anodizedAmber);
-    df.position.set(0, 0, rearZ + 0.34 + f * 0.065);
-    standGroup.add(df);
-  }
 
   const couplerGeo = trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 0.22, 16));
   couplerGeo.rotateX(Math.PI / 2);
@@ -371,11 +229,10 @@ export function buildEngineAssembly(
   }
   root.add(standGroup);
 
-  // Spin-on Anodized Oil Filter + Dipstick Tube on lower block side
+  // --- Fluted Spin-on Oil Filter & Dipstick Tube ---
   const oilFilterPos = new THREE.Vector3(-0.135, -0.055, frontZ + 0.14);
-  const filterGeo = trackGeo(new THREE.CylinderGeometry(0.034, 0.034, 0.082, 16));
-  filterGeo.rotateZ(Math.PI / 2.6);
-  const filterMesh = new THREE.Mesh(filterGeo, pal.anodizedBlue);
+  const filterMesh = createKitMesh(kit, 'oil_filter', pal.anodizedBlue, 0.095, 0.088, 0.095);
+  filterMesh.rotation.z = Math.PI / 2.6;
   filterMesh.position.copy(oilFilterPos);
   root.add(filterMesh);
 
@@ -405,75 +262,43 @@ export function buildEngineAssembly(
 
   if (specs.isRotary) {
     // =========================================================================
-    // SCULPTED WANKEL ROTARY ASSEMBLY (R2 / R3 / R4)
+    // SCULPTED WANKEL ROTARY ASSEMBLY (Forma CAD)
     // =========================================================================
     const e = boreM * 0.174;
     const R = boreM * 1.22;
     const rotorDepth = strokeM * 0.92;
-    const housingShape = createRotaryEpitrochoidShape(e, R);
-    const housingGeo = trackGeo(
-      new THREE.ExtrudeGeometry(housingShape, {
-        depth: rotorDepth,
-        bevelEnabled: true,
-        bevelThickness: 0.004,
-        bevelSize: 0.004,
-        bevelSegments: 2,
-      })
-    );
-    housingGeo.translate(0, 0, -rotorDepth * 0.5);
 
-    const rotorShape = createReuleauxRotorShape(R);
-    const rotorGeo = trackGeo(
-      new THREE.ExtrudeGeometry(rotorShape, {
-        depth: rotorDepth * 0.92,
-        bevelEnabled: true,
-        bevelThickness: 0.003,
-        bevelSize: 0.003,
-        bevelSegments: 2,
-      })
-    );
-    rotorGeo.translate(0, 0, -rotorDepth * 0.46);
-
-    const pocketGeo = trackGeo(new THREE.BoxGeometry(R * 0.45, 0.012, rotorDepth * 0.65));
     const apexGeo = trackGeo(new THREE.BoxGeometry(0.013, 0.007, rotorDepth * 0.94));
     const hubGearGeo = trackGeo(new THREE.TorusGeometry(0.036, 0.007, 6, 18));
-    const plateGeo = trackGeo(
-      new THREE.CylinderGeometry(R * 1.38, R * 1.38, 0.018, 28)
-    );
-    plateGeo.rotateX(Math.PI / 2);
-
     const lobeGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, rotorDepth * 0.78, 18));
     lobeGeo.rotateX(Math.PI / 2);
-
-    const plugBootGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.01, 0.045, 10));
-    plugBootGeo.rotateZ(Math.PI / 2);
 
     for (let i = 0; i < specs.cylinders.length; i++) {
       const c = specs.cylinders[i];
       const phaseRad = (c.crankThrowDeg * Math.PI) / 180;
 
-      const housingMesh = new THREE.Mesh(housingGeo, pal.block);
+      const housingMesh = createKitMesh(kit, 'rotary_housing', pal.block, R, R, rotorDepth);
       housingMesh.position.z = c.zOffset;
       housingMesh.castShadow = true;
       root.add(housingMesh);
       blockMeshes.push(housingMesh);
       if (i === 0) cutawayFrontMeshes.push(housingMesh);
 
-      // Twin Leading & Trailing Spark Plug Coil Boots
       for (const py of [-0.035, 0.035]) {
-        const boot = new THREE.Mesh(plugBootGeo, pal.anodizedRed);
+        const boot = createKitMesh(kit, 'coil_pack', pal.anodizedRed, 0.038, 0.048, 0.038);
+        boot.rotation.z = Math.PI / 2;
         boot.position.set(-(R * 1.18), py, c.zOffset);
         root.add(boot);
       }
 
-      const plateFront = new THREE.Mesh(plateGeo, pal.head);
+      const plateFront = createKitMesh(kit, 'rotary_plate', pal.head, R, R, 0.018);
       plateFront.position.z = c.zOffset - rotorDepth * 0.58;
       root.add(plateFront);
       headMeshes.push(plateFront);
       cutawayFrontMeshes.push(plateFront);
 
       if (i === specs.cylinders.length - 1) {
-        const plateRear = new THREE.Mesh(plateGeo, pal.head);
+        const plateRear = createKitMesh(kit, 'rotary_plate', pal.head, R, R, 0.018);
         plateRear.position.z = c.zOffset + rotorDepth * 0.58;
         root.add(plateRear);
         headMeshes.push(plateRear);
@@ -485,18 +310,9 @@ export function buildEngineAssembly(
 
       const rotorGroup = new THREE.Group();
       rotorGroup.position.set(e * Math.cos(phaseRad), e * Math.sin(phaseRad), c.zOffset);
-      const rotorMesh = new THREE.Mesh(rotorGeo, pal.rotorIron);
+      const rotorMesh = createKitMesh(kit, 'rotary_rotor', pal.rotorIron, R, R, rotorDepth);
       rotorGroup.add(rotorMesh);
       rotorGroup.add(new THREE.Mesh(hubGearGeo, pal.anodizedAmber));
-
-      // Combustion flank recesses on the 3 faces
-      for (let f = 0; f < 3; f++) {
-        const fa = (f * 2 * Math.PI) / 3 + Math.PI / 3;
-        const pock = new THREE.Mesh(pocketGeo, pal.steelDarkForged);
-        pock.position.set(R * 0.56 * Math.cos(fa), R * 0.56 * Math.sin(fa), 0);
-        pock.rotation.z = fa + Math.PI / 2;
-        rotorGroup.add(pock);
-      }
 
       const apexMeshes: THREE.Mesh[] = [];
       for (let a = 0; a < 3; a++) {
@@ -544,8 +360,7 @@ export function buildEngineAssembly(
       });
     }
 
-    const panGeo = trackGeo(new THREE.BoxGeometry(R * 2.1, 0.065, engineLen * 0.85));
-    const panMesh = new THREE.Mesh(panGeo, pal.oilPan);
+    const panMesh = createKitMesh(kit, 'oil_pan', pal.oilPan, R * 2.1, 0.075, engineLen * 0.85);
     panMesh.position.set(0, -(R * 1.25 + 0.04), midZ);
     root.add(panMesh);
     panMeshes.push(panMesh);
@@ -557,17 +372,15 @@ export function buildEngineAssembly(
     oilPanReturnPos = new THREE.Vector3(R * 0.85, -R * 1.15, frontZ + 0.14);
   } else {
     // =========================================================================
-    // SCULPTED PISTON ENGINE ASSEMBLY (I1..I6, V6..V16, F4, F6, W16)
+    // SCULPTED PISTON ENGINE ASSEMBLY (Modular CAD Bays, I1..W16)
     // =========================================================================
     const deckHeight = crankR + rodL + boreM * 0.42;
-    const headHeight =
-      config.valvetrain.headType === 'ohv_pushrod' ? 0.075 : 0.115;
+    const headHeight = config.valvetrain.headType === 'ohv_pushrod' ? 0.078 : 0.118;
 
     const sumpWidth = Math.max(0.18, boreM * (specs.bankCount > 1 ? 2.5 : 1.7));
-    const sumpHeight = crankR + 0.09;
-    const panGeo = trackGeo(new THREE.BoxGeometry(sumpWidth, sumpHeight, engineLen * 0.92));
-    const panMesh = new THREE.Mesh(panGeo, pal.oilPan);
-    panMesh.position.set(0, -(crankR + sumpHeight * 0.45), midZ);
+    const sumpHeight = Math.max(crankR + 0.09, crankR * 1.78);
+    const panMesh = createKitMesh(kit, 'oil_pan', pal.oilPan, sumpWidth, sumpHeight, engineLen * 0.92);
+    panMesh.position.set(0, -(crankR + sumpHeight * 0.46), midZ);
     root.add(panMesh);
     panMeshes.push(panMesh);
     cutawayFrontMeshes.push(panMesh);
@@ -579,46 +392,15 @@ export function buildEngineAssembly(
       bankMap.set(c.bankIndex, list);
     }
 
-    // Shared Sculpted Internals Geometries
     const pistonH = Math.max(0.036, boreM * 0.52);
-    const pistonGeo = trackGeo(
-      new THREE.CylinderGeometry(boreM * 0.46, boreM * 0.45, pistonH, 24)
-    );
-    const domeFactor = Math.max(0.002, ((config.architecture.compressionRatio - 7.5) / 7) * 0.012);
-    const crownDomeGeo = trackGeo(
-      new THREE.CylinderGeometry(boreM * 0.28, boreM * 0.43, domeFactor, 20)
-    );
-    const wristPinGeo = trackGeo(
-      new THREE.CylinderGeometry(0.0085, 0.0085, boreM * 0.78, 12)
-    );
-    wristPinGeo.rotateZ(Math.PI / 2);
-
-    const ringGeo = trackGeo(
-      new THREE.TorusGeometry(boreM * 0.462, 0.0022, 6, 22)
-    );
+    const ringGeo = trackGeo(new THREE.TorusGeometry(boreM * 0.465, 0.0022, 6, 20));
     ringGeo.rotateX(Math.PI / 2);
 
-    // Sculpted H-Beam Connecting Rod parts
-    const rodWebGeo = trackGeo(new THREE.BoxGeometry(0.006, rodL * 0.84, 0.015));
-    const rodFlangeGeo = trackGeo(new THREE.BoxGeometry(0.004, rodL * 0.84, 0.02));
-    const rodSmallEndGeo = trackGeo(new THREE.CylinderGeometry(0.013, 0.013, 0.022, 14));
-    rodSmallEndGeo.rotateX(Math.PI / 2);
-    const rodBigEndGeo = trackGeo(new THREE.CylinderGeometry(0.023, 0.023, 0.024, 18));
-    rodBigEndGeo.rotateX(Math.PI / 2);
-    const rodBoltGeo = trackGeo(new THREE.CylinderGeometry(0.0032, 0.0032, 0.024, 6));
-
-    const valveGeo = trackGeo(new THREE.CylinderGeometry(0.0045, 0.013, 0.056, 12));
-    const springHeight = 0.034;
-    const springGeo = trackGeo(createHelicalSpringGeometry(0.011, 0.0021, springHeight, 3.5));
-
-    const brokenRodArmGeo = trackGeo(new THREE.BoxGeometry(0.016, 0.09, 0.018));
     const scorchGeo = trackGeo(new THREE.CylinderGeometry(boreM * 0.42, boreM * 0.36, 0.012, 10));
     scorchGeo.rotateZ(Math.PI / 2);
 
-    // Teardrop Crankshaft Counterweights & Crankpins
     const pinGeo = trackGeo(new THREE.CylinderGeometry(0.019, 0.019, 0.028, 16));
     pinGeo.rotateX(Math.PI / 2);
-    const cwGeo = trackGeo(createTeardropCounterweightGeometry(crankR));
 
     for (const c of specs.cylinders) {
       const throwRad = (c.crankThrowDeg * Math.PI) / 180;
@@ -630,23 +412,24 @@ export function buildEngineAssembly(
       crankGroup.add(pin);
 
       for (const sideZ of [-0.019, 0.019]) {
-        const cw = new THREE.Mesh(cwGeo, pal.steelDarkForged);
+        const cw = createKitMesh(kit, 'crank_web', pal.steelDarkForged, crankR, crankR, 0.015 / 0.26);
         cw.position.set(0, 0, c.zOffset + sideZ);
         cw.rotation.z = -throwRad;
         crankGroup.add(cw);
       }
     }
 
-    const coilGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.024, 0.038));
-    const coilTopGeo = trackGeo(new THREE.CylinderGeometry(0.01, 0.01, 0.014, 10));
-    const injectorGeo = trackGeo(new THREE.CylinderGeometry(0.007, 0.006, 0.034, 10));
-
     for (const [bankIndex, bankCyls] of bankMap.entries()) {
       const bankAngleRad = bankCyls[0].bankAngleRad;
-      const avgX =
-        bankCyls.reduce((acc, c) => acc + c.xOffset, 0) / bankCyls.length;
-      const minBankZ = Math.min(...bankCyls.map((c) => c.zOffset)) - boreM * 0.65;
-      const maxBankZ = Math.max(...bankCyls.map((c) => c.zOffset)) + boreM * 0.65;
+      const avgX = bankCyls.reduce((acc, c) => acc + c.xOffset, 0) / bankCyls.length;
+      const sortedZ = bankCyls.map((c) => c.zOffset).sort((a, b) => a - b);
+      const bayPitchZ =
+        sortedZ.length > 1
+          ? Math.max(boreM * 1.04, sortedZ[1] - sortedZ[0])
+          : Math.max(0.088, boreM * 1.18);
+
+      const minBankZ = sortedZ[0] - bayPitchZ * 0.5;
+      const maxBankZ = sortedZ[sortedZ.length - 1] + bayPitchZ * 0.5;
       const bankLen = maxBankZ - minBankZ;
       const bankCenterZ = (minBankZ + maxBankZ) * 0.5;
 
@@ -655,43 +438,12 @@ export function buildEngineAssembly(
       bankGroup.rotation.z = -bankAngleRad;
       root.add(bankGroup);
 
-      const blockW = boreM * 1.32;
+      const blockW = boreM * 1.36;
+      const headW = boreM * 1.5;
       const blockLowerY = crankR + rodL * 0.34;
       const blockH = deckHeight - blockLowerY;
-      const blockGeo = trackGeo(new THREE.BoxGeometry(blockW, blockH, bankLen));
-      const blockMesh = new THREE.Mesh(blockGeo, pal.block);
-      blockMesh.position.set(0, blockLowerY + blockH * 0.5, bankCenterZ);
-      blockMesh.castShadow = true;
-      bankGroup.add(blockMesh);
-      blockMeshes.push(blockMesh);
-      if (bankIndex === bankMap.size - 1 || specs.bankCount === 1) {
-        cutawayFrontMeshes.push(blockMesh);
-      }
+      const isFrontCutawayBank = bankIndex === bankMap.size - 1 || specs.bankCount === 1;
 
-      // Reinforcing Cast Block Ribs on exterior sides
-      const ribGeo = trackGeo(new THREE.BoxGeometry(blockW + 0.012, 0.012, bankLen * 0.94));
-      const rib = new THREE.Mesh(ribGeo, pal.block);
-      rib.position.set(0, blockLowerY + blockH * 0.25, bankCenterZ);
-      bankGroup.add(rib);
-      blockMeshes.push(rib);
-
-      // Cylinder Head & Carbon Valve Cover
-      const headW = boreM * 1.48;
-      const headGeo = trackGeo(new THREE.BoxGeometry(headW, headHeight, bankLen));
-      const headMesh = new THREE.Mesh(headGeo, pal.head);
-      headMesh.position.set(0, deckHeight + headHeight * 0.5, bankCenterZ);
-      bankGroup.add(headMesh);
-      headMeshes.push(headMesh);
-      cutawayFrontMeshes.push(headMesh);
-
-      const vcGeo = trackGeo(new THREE.BoxGeometry(headW * 0.9, 0.046, bankLen * 0.96));
-      const vcMesh = new THREE.Mesh(vcGeo, pal.valveCover);
-      vcMesh.position.set(0, deckHeight + headHeight + 0.023, bankCenterZ);
-      bankGroup.add(vcMesh);
-      coverMeshes.push(vcMesh);
-      cutawayFrontMeshes.push(vcMesh);
-
-      // Anodized Billet Fuel Rail + Injectors along bank intake side
       const isRightSideBank = bankAngleRad > 0.05;
       const isLeftSideBank = bankAngleRad < -0.05;
       const intakeLocalX =
@@ -709,42 +461,34 @@ export function buildEngineAssembly(
       const intakeLocalDirX = Math.sign(intakeLocalX);
       const exhaustLocalDirX = Math.sign(exhaustLocalX);
 
+      // Fuel Rail along bank intake side
       const railGeo = trackGeo(new THREE.BoxGeometry(0.018, 0.018, bankLen * 0.9));
       const fuelRail = new THREE.Mesh(railGeo, pal.anodizedRed);
-      fuelRail.position.set(
-        intakeLocalX * 0.85,
-        deckHeight + headHeight * 0.9,
-        bankCenterZ
-      );
+      fuelRail.position.set(intakeLocalX * 0.85, deckHeight + headHeight * 0.9, bankCenterZ);
       bankGroup.add(fuelRail);
 
-      // Camshafts & Cam Gears inside head
+      // Camshafts, Sculpted Egg Lobes & Involute Cam Gears
       const camOffsetsX =
-        config.valvetrain.headType === 'dohc'
-          ? [-headW * 0.24, headW * 0.24]
-          : [0];
+        config.valvetrain.headType === 'dohc' ? [-headW * 0.24, headW * 0.24] : [0];
       const camY =
         config.valvetrain.headType === 'ohv_pushrod'
           ? blockLowerY + 0.04
           : deckHeight + headHeight * 0.65;
 
       for (const cx of camOffsetsX) {
-        const camShaftGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.012, bankLen, 12));
+        const camShaftGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.011, bankLen, 12));
         camShaftGeo.rotateX(Math.PI / 2);
         const camMesh = new THREE.Mesh(camShaftGeo, pal.steelMachined);
         camMesh.position.set(cx, camY, bankCenterZ);
 
-        const lobeGeo = trackGeo(new THREE.BoxGeometry(0.024, 0.036, 0.014));
         for (const c of bankCyls) {
-          const lobe = new THREE.Mesh(lobeGeo, pal.steelDarkForged);
-          lobe.position.set(0, 0.006, c.zOffset - bankCenterZ);
+          const lobe = createKitMesh(kit, 'cam_lobe', pal.steelDarkForged, 0.042, 0.042, 0.05);
+          lobe.position.set(0, 0, c.zOffset - bankCenterZ);
           lobe.rotation.z = (c.firingPhaseDeg * Math.PI) / 360;
           camMesh.add(lobe);
         }
 
-        const gearGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.016, 20));
-        gearGeo.rotateX(Math.PI / 2);
-        const camGear = new THREE.Mesh(gearGeo, pal.anodizedBlue);
+        const camGear = createKitMesh(kit, 'cam_gear', pal.anodizedBlue, 0.074, 0.074, 0.072);
         camGear.position.set(0, 0, -bankLen * 0.52);
         camMesh.add(camGear);
 
@@ -759,10 +503,39 @@ export function buildEngineAssembly(
       const dirToWorld = (dx: number, dy: number): THREE.Vector3 =>
         new THREE.Vector3(dx * cosB + dy * sinB, -dx * sinB + dy * cosB, 0).normalize();
 
-      for (const c of bankCyls) {
+      for (let bIdx = 0; bIdx < bankCyls.length; bIdx++) {
+        const c = bankCyls[bIdx];
         const cx = c.xOffset - avgX;
 
-        // Bore cylinder liner
+        // Modular Forma CAD Block, Head & Valve Cover Bays per cylinder (never stretches)
+        const blockBay = createKitMesh(kit, 'block_bay', pal.block, blockW, blockH, bayPitchZ * 1.003);
+        blockBay.position.set(cx, blockLowerY + blockH * 0.5, c.zOffset);
+        blockBay.castShadow = true;
+        bankGroup.add(blockBay);
+        blockMeshes.push(blockBay);
+
+        const headBay = createKitMesh(kit, 'head_bay', pal.head, headW, headHeight, bayPitchZ * 1.003);
+        headBay.position.set(cx, deckHeight + headHeight * 0.5, c.zOffset);
+        bankGroup.add(headBay);
+        headMeshes.push(headBay);
+
+        const vcBay = createKitMesh(
+          kit,
+          'valve_cover_bay',
+          pal.valveCover,
+          headW * 0.92,
+          0.048,
+          bayPitchZ * 1.003
+        );
+        vcBay.position.set(cx, deckHeight + headHeight + 0.024, c.zOffset);
+        bankGroup.add(vcBay);
+        coverMeshes.push(vcBay);
+
+        if (isFrontCutawayBank) {
+          cutawayFrontMeshes.push(blockBay, headBay, vcBay);
+        }
+
+        // Translucent honed cylinder bore liner
         const sleeveGeo = trackGeo(
           new THREE.CylinderGeometry(boreM * 0.49, boreM * 0.49, crankR * 2.2, 20, 1, true)
         );
@@ -771,7 +544,7 @@ export function buildEngineAssembly(
           roughness: 0.38,
           metalness: 0.86,
           transparent: true,
-          opacity: 0.24,
+          opacity: 0.22,
           side: THREE.DoubleSide,
         });
         extraMaterialsToDispose.push(sleeveMat);
@@ -779,62 +552,39 @@ export function buildEngineAssembly(
         sleeve.position.set(cx, deckHeight - crankR * 1.15, c.zOffset);
         bankGroup.add(sleeve);
 
-        // Ignition coil pack on valve cover + Fuel injector on intake runner
-        const coil = new THREE.Mesh(coilGeo, pal.coilPack);
+        // Coil-on-plug & EV14 Fuel Injector (Forma CAD)
+        const coil = createKitMesh(kit, 'coil_pack', pal.coilPack, 0.056, 0.042, 0.056);
         coil.position.set(cx, deckHeight + headHeight + 0.052, c.zOffset);
         bankGroup.add(coil);
-        const coilTop = new THREE.Mesh(coilTopGeo, pal.anodizedRed);
-        coilTop.position.set(cx, deckHeight + headHeight + 0.068, c.zOffset);
-        bankGroup.add(coilTop);
 
-        const inj = new THREE.Mesh(injectorGeo, pal.anodizedBlue);
+        const inj = createKitMesh(kit, 'fuel_injector', pal.anodizedBlue, 0.032, 0.038, 0.032);
         inj.position.set(intakeLocalX * 0.78, deckHeight + headHeight * 0.72, c.zOffset);
         inj.rotation.z = intakeLocalDirX * 0.35;
         bankGroup.add(inj);
 
-        // Sculpted Piston + Dome + Wrist Pin + 3 Rings
+        // Forged Slipper-Skirt Piston + Hollow Wrist Pin + 3 Contrast Rings
         const pistonGroup = new THREE.Group();
-        pistonGroup.add(new THREE.Mesh(pistonGeo, pal.pistonAlum));
-        const dome = new THREE.Mesh(crownDomeGeo, pal.pistonAlum);
-        dome.position.y = pistonH * 0.5 + domeFactor * 0.5;
-        pistonGroup.add(dome);
-        pistonGroup.add(new THREE.Mesh(wristPinGeo, pal.steelMachined));
+        pistonGroup.add(
+          createKitMesh(kit, 'piston_forged', pal.pistonAlum, boreM * 0.94, pistonH / 0.56, boreM * 0.94)
+        );
+        pistonGroup.add(createKitMesh(kit, 'wrist_pin', pal.steelMachined, boreM, boreM, boreM));
         for (let ri = 0; ri < 3; ri++) {
-          const rMesh = new THREE.Mesh(
-            ringGeo,
-            ri === 2 ? pal.anodizedAmber : pal.steelDarkForged
-          );
+          const rMesh = new THREE.Mesh(ringGeo, ri === 2 ? pal.anodizedAmber : pal.steelDarkForged);
           rMesh.position.y = pistonH * (0.36 - ri * 0.11);
           pistonGroup.add(rMesh);
         }
         pistonGroup.position.set(cx, deckHeight - pistonH * 0.5, c.zOffset);
         bankGroup.add(pistonGroup);
 
-        // Sculpted H-Beam Conrod + Bolted Big-End Cap
+        // Sculpted Bolted H-Beam Conrod (Forma CAD, small-end anchored at wrist pin y=0)
         const rodGroup = new THREE.Group();
-        const web = new THREE.Mesh(rodWebGeo, pal.steelDarkForged);
-        web.position.y = -rodL * 0.5;
-        rodGroup.add(web);
-        for (const fx of [-0.0055, 0.0055]) {
-          const fl = new THREE.Mesh(rodFlangeGeo, pal.steelMachined);
-          fl.position.set(fx, -rodL * 0.5, 0);
-          rodGroup.add(fl);
-        }
-        rodGroup.add(new THREE.Mesh(rodSmallEndGeo, pal.brass));
-        const bigEnd = new THREE.Mesh(rodBigEndGeo, pal.steelMachined);
-        bigEnd.position.y = -rodL;
-        rodGroup.add(bigEnd);
-        for (const bx of [-0.017, 0.017]) {
-          const bolt = new THREE.Mesh(rodBoltGeo, pal.anodizedAmber);
-          bolt.position.set(bx, -rodL + 0.003, 0);
-          rodGroup.add(bolt);
-        }
+        rodGroup.add(createKitMesh(kit, 'conrod_hbeam', pal.steelMachined, boreM * 0.44, rodL, boreM * 0.48));
         rodGroup.position.copy(pistonGroup.position);
         bankGroup.add(rodGroup);
 
-        // Broken protruding rod + scorched block breach plate
+        // Snapped H-Beam Rod Stub + Scorched Breach Decal for thrown_rod
         const brokenRodGroup = new THREE.Group();
-        const bArm = new THREE.Mesh(brokenRodArmGeo, pal.anodizedRed);
+        const bArm = createKitMesh(kit, 'conrod_broken', pal.anodizedRed, boreM * 0.65, 0.105, boreM * 0.65);
         bArm.position.set(exhaustLocalX * 1.12, blockLowerY + blockH * 0.35, c.zOffset);
         bArm.rotation.z = exhaustLocalDirX * -0.95;
         brokenRodGroup.add(bArm);
@@ -844,10 +594,10 @@ export function buildEngineAssembly(
         brokenRodGroup.visible = false;
         bankGroup.add(brokenRodGroup);
 
-        // Valves + Real Helical Coil Springs
+        // Tulip Poppet Valves & Ground-End Helical Coil Springs (Forma CAD)
         const valves: THREE.Mesh[] = [];
         const springs: THREE.Mesh[] = [];
-        const valveBaseY = deckHeight + 0.025;
+        const valveBaseY = deckHeight + 0.028;
         const vCount = config.valvetrain.valvesPerCylinder;
         const vOffsets: Array<[number, number]> =
           vCount === 4
@@ -862,13 +612,20 @@ export function buildEngineAssembly(
                 [boreM * 0.18, 0],
               ];
         for (const [vx, vz] of vOffsets) {
-          const vm = new THREE.Mesh(valveGeo, pal.steelMachined);
+          const vm = createKitMesh(kit, 'valve_poppet', pal.steelMachined, boreM * 0.44, 0.058, boreM * 0.44);
           vm.position.set(cx + vx, valveBaseY, c.zOffset + vz);
           bankGroup.add(vm);
           valves.push(vm);
 
-          const sp = new THREE.Mesh(springGeo, pal.anodizedAmber);
-          sp.position.set(cx + vx, valveBaseY + 0.002, c.zOffset + vz);
+          const sp = createKitMesh(
+            kit,
+            'valve_spring',
+            pal.anodizedAmber,
+            0.028,
+            VALVE_SPRING_HEIGHT_M,
+            0.028
+          );
+          sp.position.set(cx + vx, valveBaseY - 0.024, c.zOffset + vz);
           bankGroup.add(sp);
           springs.push(sp);
         }
@@ -1049,7 +806,7 @@ export function buildEngineAssembly(
       for (let v = 0; v < ph.valves.length; v++) {
         const lift = v < halfValves ? intakeLift : exhaustLift;
         ph.valves[v].position.y = ph.valveBaseY - lift;
-        ph.springs[v].scale.y = Math.max(0.55, 1 - lift * 28);
+        ph.springs[v].scale.y = VALVE_SPRING_HEIGHT_M * Math.max(0.55, 1 - lift * 28);
       }
 
       const f = flashes[ph.index] ?? 0;

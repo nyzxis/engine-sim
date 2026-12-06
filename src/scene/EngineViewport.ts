@@ -19,6 +19,7 @@ import {
   type EngineAssemblyHandle,
 } from './EngineAssemblyBuilder';
 import { FlowVisualizer } from './FlowVisualizer';
+import { loadFormaKit, type FormaPartKit } from './FormaKit';
 import {
   buildInductionAndExhaust,
   type InductionExhaustHandle,
@@ -58,12 +59,18 @@ export class EngineViewport {
   private graphicsQuality: GraphicsQuality = 'high';
   private resizeObserver: ResizeObserver;
 
+  private currentConfig: EngineConfig;
+  private formaKit: FormaPartKit | null = null;
+  private hasUserOrbited = false;
+  private disposed = false;
+
   private camAnimating = false;
   private camTargetPos = new THREE.Vector3();
   private camTargetLook = new THREE.Vector3();
   private seizureJoltTimer = 0;
 
   constructor(container: HTMLElement, initialConfig: EngineConfig) {
+    this.currentConfig = initialConfig;
     this.container = container;
     const initW = Math.max(1, container.clientWidth || 1280);
     const initH = Math.max(1, container.clientHeight || 720);
@@ -105,6 +112,7 @@ export class EngineViewport {
     this.controls.target.set(0, 0.08, 0.1);
     this.controls.addEventListener('start', () => {
       this.camAnimating = false;
+      this.hasUserOrbited = true;
     });
 
     this.setupDynoCellEnvironment();
@@ -129,9 +137,19 @@ export class EngineViewport {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(outputPass);
 
-    this.rebuildEngine(initialConfig);
-    this.setCameraPreset('overview');
     this.setGraphicsQuality('high');
+    void loadFormaKit()
+      .then((kit) => {
+        if (this.disposed) return;
+        this.formaKit = kit;
+        this.rebuildEngine(this.currentConfig);
+        if (!this.hasUserOrbited) {
+          this.setCameraPreset('overview');
+        }
+      })
+      .catch((err) => {
+        console.error('[EngineViewport] Failed to load Forma CAD kit:', err);
+      });
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
@@ -211,16 +229,20 @@ export class EngineViewport {
     this.flowVisualizer.setVisible(visible);
   }
 
-  public getCameraSpatialMic(): { exhaustBias: number; intakeBias: number } {
+  public getCameraSpatialMic(): { exhaustBias: number; intakeBias: number; pan: number } {
     const z = this.camera.position.z;
     const dist = Math.max(0.5, this.camera.position.length());
     const zNorm = z / dist; // -1 = front, +1 = rear exhaust
     const exhaustBias = 0.72 + Math.max(0, zNorm) * 0.48;
     const intakeBias = 0.72 + Math.max(0, -zNorm) * 0.48;
-    return { exhaustBias, intakeBias };
+    const pan = Math.max(-0.55, Math.min(0.55, (this.camera.position.x / dist) * 0.55));
+    return { exhaustBias, intakeBias, pan };
   }
 
   public rebuildEngine(config: EngineConfig): void {
+    this.currentConfig = config;
+    if (!this.formaKit) return;
+
     if (this.assembly) {
       this.engineRoot.remove(this.assembly.root);
       this.assembly.dispose();
@@ -240,12 +262,12 @@ export class EngineViewport {
     const pal = createMaterialPalette(config.architecture.blockMaterial, this.textures);
     this.palette = pal;
 
-    const assembly = buildEngineAssembly(config, specs, pal);
+    const assembly = buildEngineAssembly(config, specs, pal, this.formaKit);
     assembly.setCutawayMode(this.cutawayMode);
     this.engineRoot.add(assembly.root);
     this.assembly = assembly;
 
-    const indEx = buildInductionAndExhaust(config, specs, assembly.anchors, pal);
+    const indEx = buildInductionAndExhaust(config, specs, assembly.anchors, pal, this.formaKit);
     indEx.setCutawayMode(this.cutawayMode);
     this.engineRoot.add(indEx.root);
     this.inductionExhaust = indEx;
@@ -357,6 +379,7 @@ export class EngineViewport {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.resizeObserver.disconnect();
     this.controls.dispose();
     this.assembly?.dispose();

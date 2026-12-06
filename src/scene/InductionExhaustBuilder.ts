@@ -5,6 +5,7 @@ import type {
   EngineConfig,
 } from '../engine/types';
 import type { EnginePortAnchor, EnginePortAnchors } from './EngineAssemblyBuilder';
+import { createKitMesh, type FormaPartKit } from './FormaKit';
 import type { MaterialPalette } from './materials';
 
 export interface ExhaustTipAnchor {
@@ -30,113 +31,12 @@ export interface InductionExhaustHandle {
   dispose: () => void;
 }
 
-function createSpiralVoluteGeometry(
-  innerR: number,
-  tubeStart: number,
-  tubeEnd: number,
-  turns = 1.05,
-  segU = 36,
-  segV = 12
-): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-
-  for (let i = 0; i <= segU; i++) {
-    const u = i / segU;
-    const theta = u * Math.PI * 2 * turns;
-    const tubeR = tubeStart + (tubeEnd - tubeStart) * u;
-    const majorR = innerR + tubeR * 0.85;
-    const cx = Math.cos(theta) * majorR;
-    const cy = Math.sin(theta) * majorR;
-
-    const dirX = Math.cos(theta);
-    const dirY = Math.sin(theta);
-
-    for (let j = 0; j <= segV; j++) {
-      const v = j / segV;
-      const phi = v * Math.PI * 2;
-      const cosPhi = Math.cos(phi);
-      const sinPhi = Math.sin(phi);
-
-      const nx = dirX * cosPhi;
-      const ny = dirY * cosPhi;
-      const nz = sinPhi;
-
-      positions.push(cx + tubeR * nx, cy + tubeR * ny, tubeR * nz);
-      normals.push(nx, ny, nz);
-      uvs.push(u, v);
-    }
-  }
-
-  for (let i = 0; i < segU; i++) {
-    for (let j = 0; j < segV; j++) {
-      const a = i * (segV + 1) + j;
-      const b = (i + 1) * (segV + 1) + j;
-      const c = (i + 1) * (segV + 1) + (j + 1);
-      const d = i * (segV + 1) + (j + 1);
-      indices.push(a, b, d, b, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(indices);
-  return geo;
-}
-
-function createHelicalScRotorGeometry(radius: number, length: number): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(radius, radius, length, 18, 12);
-  geo.rotateX(Math.PI / 2);
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const r = Math.hypot(x, y);
-    if (r > 0.001) {
-      const baseAng = Math.atan2(y, x);
-      const twist = (z / Math.max(0.01, length)) * Math.PI * 1.4;
-      const lobeMod = 0.68 + 0.32 * Math.cos(3 * (baseAng + twist));
-      pos.setX(i, Math.cos(baseAng) * radius * lobeMod);
-      pos.setY(i, Math.sin(baseAng) * radius * lobeMod);
-    }
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function makeImpellerWheel(
-  radius: number,
-  bladeCount: number,
-  mat: THREE.Material,
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T
-): THREE.Group {
-  const wheel = new THREE.Group();
-  const hubGeo = trackGeo(new THREE.CylinderGeometry(radius * 0.24, radius * 0.36, radius * 0.58, 16));
-  hubGeo.rotateX(Math.PI / 2);
-  wheel.add(new THREE.Mesh(hubGeo, mat));
-
-  const bladeGeo = trackGeo(new THREE.BoxGeometry(radius * 0.74, radius * 0.075, radius * 0.44));
-  for (let i = 0; i < bladeCount; i++) {
-    const a = (i / bladeCount) * Math.PI * 2;
-    const blade = new THREE.Mesh(bladeGeo, mat);
-    blade.position.set(Math.cos(a) * radius * 0.54, Math.sin(a) * radius * 0.54, 0);
-    blade.rotation.z = a + 0.42;
-    blade.rotation.y = 0.34;
-    wheel.add(blade);
-  }
-  return wheel;
-}
-
 export function buildInductionAndExhaust(
   config: EngineConfig,
   specs: DerivedEngineSpecs,
   anchors: EnginePortAnchors,
-  pal: MaterialPalette
+  pal: MaterialPalette,
+  kit: FormaPartKit
 ): InductionExhaustHandle {
   const root = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
@@ -189,7 +89,7 @@ export function buildInductionAndExhaust(
   };
 
   // =========================================================================
-  // 1. INTAKE MANIFOLD & THROTTLE PLATES
+  // 1. INTAKE MANIFOLD, VELOCITY STACKS & PLENUM (Forma CAD)
   // =========================================================================
   const intakeGroup = new THREE.Group();
   root.add(intakeGroup);
@@ -216,15 +116,10 @@ export function buildInductionAndExhaust(
       intakeGroup.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(curve, 12, runnerRad, 10, false)), pal.chromePipe));
       intakeFlowCurves.push(new THREE.CatmullRomCurve3([endPos, midPos, port.pos.clone()]));
 
-      const hornGeo = trackGeo(
-        new THREE.CylinderGeometry(runnerRad * 1.5, runnerRad * 0.98, 0.034, 18, 1, true)
-      );
-      const horn = new THREE.Mesh(hornGeo, pal.brass);
+      const hornDir = port.dir.clone().add(new THREE.Vector3(0, 0.7, 0)).normalize();
+      const horn = createKitMesh(kit, 'velocity_stack', pal.brass, runnerRad * 3.1, 0.044, runnerRad * 3.1);
       horn.position.copy(endPos);
-      horn.quaternion.setFromUnitVectors(
-        new THREE.Vector3(0, 1, 0),
-        port.dir.clone().add(new THREE.Vector3(0, 0.7, 0)).normalize()
-      );
+      horn.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), hornDir);
       intakeGroup.add(horn);
 
       const plateGeo = trackGeo(new THREE.CylinderGeometry(runnerRad * 0.88, runnerRad * 0.88, 0.003, 14));
@@ -250,9 +145,7 @@ export function buildInductionAndExhaust(
     }
 
     const plenumLen = Math.max(0.24, (anchors.rearZ - anchors.frontZ) * 0.85);
-    const plenumGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.056, plenumLen, 20));
-    plenumGeo.rotateX(Math.PI / 2);
-    const plenumMesh = new THREE.Mesh(plenumGeo, pal.head);
+    const plenumMesh = createKitMesh(kit, 'intake_plenum', pal.head, 0.22, 0.24, plenumLen);
     plenumMesh.position.copy(targetPlenum);
     intakeGroup.add(plenumMesh);
 
@@ -275,7 +168,7 @@ export function buildInductionAndExhaust(
   }
 
   // =========================================================================
-  // 2. SUPERCHARGER (Roots, Twin-Screw, Centrifugal, or Twincharged)
+  // 2. SUPERCHARGER (Roots, Twin-Screw, Centrifugal, or Twincharged) (Forma CAD)
   // =========================================================================
   const asp = config.induction.aspiration;
   let scOutletPos: THREE.Vector3 | null = null;
@@ -295,20 +188,24 @@ export function buildInductionAndExhaust(
 
     if (scType === 'centrifugal') {
       const cenPos = new THREE.Vector3(-anchors.widthX * 0.42, 0.14, anchors.frontZ - 0.02);
-      const snailGeo = trackGeo(createSpiralVoluteGeometry(0.042, 0.018, 0.034, 1.08));
-      const snail = new THREE.Mesh(snailGeo, pal.turboCompressor);
+      const snail = createKitMesh(kit, 'turbo_volute', pal.turboCompressor, 0.068, 0.068, 0.088);
       snail.position.copy(cenPos);
       root.add(snail);
       scHousings.push(snail);
 
-      const wheel = makeImpellerWheel(0.058, 9, pal.anodizedBlue, trackGeo);
-      wheel.position.copy(cenPos).add(new THREE.Vector3(0, 0, -0.01));
+      const wheel = createKitMesh(kit, 'turbo_impeller', pal.anodizedBlue, 0.072, 0.072, 0.065);
+      wheel.position.copy(cenPos).add(new THREE.Vector3(0, 0, -0.012));
       root.add(wheel);
       scRotors.push({ mesh: wheel, dir: 1 });
 
-      const pulleyGeo = trackGeo(new THREE.CylinderGeometry(scPulleyR, scPulleyR, 0.022, 20));
-      pulleyGeo.rotateX(Math.PI / 2);
-      const pulley = new THREE.Mesh(pulleyGeo, pal.anodizedBlue);
+      const pulley = createKitMesh(
+        kit,
+        'crank_pulley',
+        pal.anodizedBlue,
+        scPulleyR * 2,
+        scPulleyR * 2,
+        0.024 / 0.26
+      );
       pulley.position.set(cenPos.x, cenPos.y, anchors.frontZ - 0.04);
       root.add(pulley);
       scRotors.push({ mesh: pulley, dir: 1 });
@@ -330,28 +227,18 @@ export function buildInductionAndExhaust(
         ? new THREE.Vector3(0, anchors.topY + 0.14, midZ)
         : new THREE.Vector3(plenumCenter.x - 0.03, anchors.topY + 0.08, midZ);
       const blowerLen = Math.max(0.22, (anchors.rearZ - anchors.frontZ) * 0.72);
-      const caseGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.11, blowerLen));
-      const caseMesh = new THREE.Mesh(caseGeo, pal.turboCompressor);
+      const caseMesh = createKitMesh(kit, 'sc_blower_case', pal.turboCompressor, 0.16, 0.115, blowerLen);
       caseMesh.position.copy(blowerPos);
       root.add(caseMesh);
       scHousings.push(caseMesh);
 
-      const finGeo = trackGeo(new THREE.BoxGeometry(0.132, 0.014, blowerLen * 0.9));
-      const fin = new THREE.Mesh(finGeo, pal.anodizedAmber);
-      fin.position.copy(blowerPos).add(new THREE.Vector3(0, 0.06, 0));
-      root.add(fin);
-
-      // Bypass actuator canister
-      const actGeo = trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.036, 12));
-      const act = new THREE.Mesh(actGeo, pal.anodizedRed);
+      const act = createKitMesh(kit, 'wastegate_bov', pal.anodizedRed, 0.042, 0.042, 0.042);
       act.position.copy(blowerPos).add(new THREE.Vector3(0.085, 0.02, -blowerLen * 0.25));
       root.add(act);
 
-      // Twisted 3-Lobe Helical Rotors
       const rotorLen = blowerLen * 0.82;
-      const helicalGeo = trackGeo(createHelicalScRotorGeometry(0.03, rotorLen));
       for (const side of [-1, 1]) {
-        const r = new THREE.Mesh(helicalGeo, pal.anodizedBlue);
+        const r = createKitMesh(kit, 'sc_helical_rotor', pal.anodizedBlue, 0.062, 0.062, rotorLen);
         r.position.set(blowerPos.x + side * 0.034, blowerPos.y, blowerPos.z);
         root.add(r);
         scRotors.push({ mesh: r, dir: side });
@@ -364,9 +251,14 @@ export function buildInductionAndExhaust(
       snout.position.set(blowerPos.x, blowerPos.y, anchors.frontZ - 0.04 + snoutLen * 0.5);
       root.add(snout);
 
-      const pulleyGeo = trackGeo(new THREE.CylinderGeometry(scPulleyR, scPulleyR, 0.024, 20));
-      pulleyGeo.rotateX(Math.PI / 2);
-      const scPulley = new THREE.Mesh(pulleyGeo, pal.anodizedBlue);
+      const scPulley = createKitMesh(
+        kit,
+        'crank_pulley',
+        pal.anodizedBlue,
+        scPulleyR * 2,
+        scPulleyR * 2,
+        0.026 / 0.26
+      );
       scPulley.position.set(blowerPos.x, blowerPos.y, anchors.frontZ - 0.04);
       root.add(scPulley);
       scRotors.push({ mesh: scPulley, dir: 1 });
@@ -388,7 +280,7 @@ export function buildInductionAndExhaust(
   }
 
   // =========================================================================
-  // 3. INTERCOOLER (TMIC / FMIC / W2A)
+  // 3. INTERCOOLER (TMIC / FMIC / W2A) (Forma CAD)
   // =========================================================================
   let icInletPos: THREE.Vector3 | null = null;
   let icOutletPos: THREE.Vector3 | null = null;
@@ -397,31 +289,22 @@ export function buildInductionAndExhaust(
     const icType = config.induction.intercooler;
     if (icType === 'front_mount_large') {
       const fmicPos = new THREE.Vector3(0, -0.05, anchors.frontZ - 0.28);
-      const coreGeo = trackGeo(new THREE.BoxGeometry(0.46, 0.22, 0.075));
-      const fmicCore = new THREE.Mesh(coreGeo, pal.intercoolerFin);
+      const fmicCore = createKitMesh(kit, 'intercooler_core', pal.intercoolerFin, 0.52, 0.23, 0.085);
       fmicCore.position.copy(fmicPos);
       root.add(fmicCore);
-      const tankGeo = trackGeo(new THREE.BoxGeometry(0.055, 0.23, 0.08));
-      for (const sx of [-1, 1]) {
-        const tank = new THREE.Mesh(tankGeo, pal.chromePipe);
-        tank.position.set(sx * 0.255, fmicPos.y, fmicPos.z);
-        root.add(tank);
-      }
-      icInletPos = new THREE.Vector3(0.255, fmicPos.y + 0.06, fmicPos.z);
-      icOutletPos = new THREE.Vector3(-0.255, fmicPos.y + 0.06, fmicPos.z);
+      icInletPos = new THREE.Vector3(0.26, fmicPos.y + 0.02, fmicPos.z);
+      icOutletPos = new THREE.Vector3(-0.26, fmicPos.y + 0.02, fmicPos.z);
     } else if (icType === 'top_mount') {
       const tmicPos = new THREE.Vector3(0, anchors.topY + 0.16, midZ + 0.05);
-      const coreGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.065, 0.22));
-      const core = new THREE.Mesh(coreGeo, pal.intercoolerFin);
+      const core = createKitMesh(kit, 'intercooler_core', pal.intercoolerFin, 0.34, 0.072, 0.23);
       core.position.copy(tmicPos);
       root.add(core);
-      icInletPos = new THREE.Vector3(0.16, tmicPos.y, tmicPos.z);
-      icOutletPos = new THREE.Vector3(-0.16, tmicPos.y, tmicPos.z);
+      icInletPos = new THREE.Vector3(0.17, tmicPos.y, tmicPos.z);
+      icOutletPos = new THREE.Vector3(-0.17, tmicPos.y, tmicPos.z);
     } else {
       const w2aPos = new THREE.Vector3(-0.14, anchors.topY + 0.08, anchors.frontZ - 0.14);
-      const barrelGeo = trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 0.22, 18));
-      barrelGeo.rotateZ(Math.PI / 2);
-      const barrel = new THREE.Mesh(barrelGeo, pal.anodizedBlue);
+      const barrel = createKitMesh(kit, 'exhaust_canister', pal.anodizedBlue, 0.15, 0.15, 0.23);
+      barrel.rotation.y = Math.PI / 2;
       barrel.position.copy(w2aPos);
       root.add(barrel);
       icInletPos = w2aPos.clone().add(new THREE.Vector3(0.11, 0, 0));
@@ -438,15 +321,13 @@ export function buildInductionAndExhaust(
   const leftPorts = anchors.exhaustPorts.filter((p) => p.pos.x < 0);
   const rightPorts = anchors.exhaustPorts.filter((p) => p.pos.x >= 0);
 
-  const flangeGeo = trackGeo(new THREE.BoxGeometry(0.012, 0.038, 0.044));
   const buildHeaderCollector = (
     ports: EnginePortAnchor[],
     collectorTarget: THREE.Vector3
   ): void => {
     for (let i = 0; i < ports.length; i++) {
       const p = ports[i];
-      // Bolt-on exhaust port flange
-      const flange = new THREE.Mesh(flangeGeo, pal.steelMachined);
+      const flange = createKitMesh(kit, 'exhaust_flange', pal.steelMachined, 0.065, 0.056, 0.056);
       flange.position.copy(p.pos);
       flange.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), p.dir);
       root.add(flange);
@@ -492,51 +373,69 @@ export function buildInductionAndExhaust(
     const compR = 0.068 * turboScale;
     const turbR = 0.06 * turboScale * (0.88 + config.induction.turbo.turbineAR * 0.16);
 
-    // Tapered Logarithmic Spiral Volute for Turbine Hot-Side
-    const turbGeo = trackGeo(
-      createSpiralVoluteGeometry(turbR * 0.52, turbR * 0.25, turbR * 0.46, 1.08)
+    // Hot-side turbine scroll (Forma CAD, rotated 180° on Y so exhaust exits +Z)
+    const turbMesh = createKitMesh(
+      kit,
+      'turbo_volute',
+      pal.turboTurbine,
+      turbR * 1.05,
+      turbR * 1.05,
+      turbR * 1.25
     );
-    turbGeo.rotateY(Math.PI / 2);
-    const turbMesh = new THREE.Mesh(turbGeo, pal.turboTurbine);
+    turbMesh.rotation.y = Math.PI;
     turbMesh.position.z = 0.038 * turboScale;
     tGroup.add(turbMesh);
 
-    // CHRA center cartridge + V-band clamp rings
-    const chraGeo = trackGeo(new THREE.CylinderGeometry(0.029 * turboScale, 0.029 * turboScale, 0.06 * turboScale, 16));
-    chraGeo.rotateX(Math.PI / 2);
-    tGroup.add(new THREE.Mesh(chraGeo, pal.steelDarkForged));
-
-    const vbandGeo = trackGeo(new THREE.TorusGeometry(0.038 * turboScale, 0.004, 6, 18));
-    for (const vz of [-0.02 * turboScale, 0.02 * turboScale]) {
-      const vb = new THREE.Mesh(vbandGeo, pal.steelMachined);
-      vb.position.z = vz;
-      tGroup.add(vb);
-    }
-
-    // Tapered Logarithmic Spiral Volute for Compressor Cold-Side
-    const compGeo = trackGeo(
-      createSpiralVoluteGeometry(compR * 0.52, compR * 0.24, compR * 0.48, 1.1)
+    // Finned CHRA Cartridge + Dual V-bands (Forma CAD)
+    const chra = createKitMesh(
+      kit,
+      'turbo_chra',
+      pal.steelDarkForged,
+      0.095 * turboScale,
+      0.095 * turboScale,
+      0.065 * turboScale
     );
-    compGeo.rotateY(Math.PI / 2);
-    const compMesh = new THREE.Mesh(compGeo, pal.turboCompressor);
+    tGroup.add(chra);
+
+    // Cold-side compressor scroll (Forma CAD)
+    const compMesh = createKitMesh(
+      kit,
+      'turbo_volute',
+      pal.turboCompressor,
+      compR * 1.08,
+      compR * 1.08,
+      compR * 1.25
+    );
     compMesh.position.z = -0.04 * turboScale;
     tGroup.add(compMesh);
     turboHousings.push(compMesh);
 
-    // Billet multi-blade compressor impeller
-    const wheel = makeImpellerWheel(compR * 0.88, 9, pal.anodizedBlue, trackGeo);
+    // 9-blade Billet Compressor Impeller (Forma CAD)
+    const wheel = createKitMesh(
+      kit,
+      'turbo_impeller',
+      pal.anodizedBlue,
+      compR * 1.25,
+      compR * 1.25,
+      compR * 1.1
+    );
     wheel.position.z = -0.054 * turboScale;
     tGroup.add(wheel);
     turboWheels.push(wheel);
 
-    // Pleated Air Filter Cone with anodized base
-    const coneGeo = trackGeo(new THREE.ConeGeometry(compR * 0.74, 0.078, 18));
-    coneGeo.rotateX(-Math.PI / 2);
-    const cone = new THREE.Mesh(coneGeo, pal.anodizedRed);
-    cone.position.z = -0.098 * turboScale;
+    // Star-Pleated Air Filter Cone (Forma CAD)
+    const cone = createKitMesh(
+      kit,
+      'air_filter_cone',
+      pal.anodizedRed,
+      compR * 1.45,
+      compR * 1.45,
+      0.085 * turboScale
+    );
+    cone.position.z = -0.105 * turboScale;
     tGroup.add(cone);
 
-    // Braided Stainless AN Oil Feed & Return Lines on primary turbo(s)
+    // Braided Stainless AN Oil Feed & Drain Lines
     if (index < 2) {
       const chraTop = pos.clone().add(new THREE.Vector3(0, 0.032 * turboScale, 0));
       const feedCurve = new THREE.CatmullRomCurve3([
@@ -555,18 +454,12 @@ export function buildInductionAndExhaust(
       root.add(new THREE.Mesh(trackGeo(new THREE.TubeGeometry(drainCurve, 12, 0.0085, 6, false)), pal.braidedLine));
     }
 
-    // External Wastegate + Ribbed Top Hat + Screamer Pipe
+    // External Wastegate + Screamer Pipe (Forma CAD)
     if (config.induction.turbo.wastegateType === 'external_screamer' && index < 2) {
       const wgPos = new THREE.Vector3(sideSign * 0.062, -0.04, 0.032);
-      const wgGeo = trackGeo(new THREE.CylinderGeometry(0.023, 0.019, 0.048, 14));
-      const wg = new THREE.Mesh(wgGeo, pal.anodizedRed);
+      const wg = createKitMesh(kit, 'wastegate_bov', pal.anodizedRed, 0.058, 0.062, 0.058);
       wg.position.copy(wgPos);
       tGroup.add(wg);
-
-      const hatGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.012, 14));
-      const hat = new THREE.Mesh(hatGeo, pal.steelMachined);
-      hat.position.copy(wgPos).add(new THREE.Vector3(0, 0.024, 0));
-      tGroup.add(hat);
 
       const screamerCurve = new THREE.CatmullRomCurve3([
         wgPos.clone(),
@@ -671,8 +564,7 @@ export function buildInductionAndExhaust(
 
     if (config.induction.turbo.bovType !== 'none_flutter' && compOutlets.length > 0) {
       const bovPos = compOutlets[0].clone().lerp(firstColdTarget, 0.45).add(new THREE.Vector3(0, 0.1, 0));
-      const bovGeo = trackGeo(new THREE.CylinderGeometry(0.022, 0.018, 0.045, 12));
-      const bov = new THREE.Mesh(bovGeo, pal.anodizedAmber);
+      const bov = createKitMesh(kit, 'wastegate_bov', pal.anodizedAmber, 0.056, 0.052, 0.056);
       bov.position.copy(bovPos);
       root.add(bov);
     }
@@ -719,7 +611,7 @@ export function buildInductionAndExhaust(
   }
 
   // =========================================================================
-  // 5. DOWNSTREAM EXHAUST SYSTEM WITH PIE-CUT WELDS & TITANIUM TIPS
+  // 5. DOWNSTREAM EXHAUST SYSTEM (Canisters & Slash-Cut Tips via Forma CAD)
   // =========================================================================
   const exitMode = config.exhaust.exhaustLayout;
   const tailZ = anchors.rearZ + 1.05;
@@ -792,41 +684,42 @@ export function buildInductionAndExhaust(
 
       const catZ = anchors.rearZ + 0.38;
       if (config.exhaust.catalyticConverter !== 'test_pipe_catless') {
-        const catR =
-          config.exhaust.catalyticConverter === 'stock_cat'
-            ? pipeRadiusM * 1.9
-            : pipeRadiusM * 1.5;
-        const catGeo = trackGeo(new THREE.CylinderGeometry(catR, catR, 0.18, 18));
-        catGeo.rotateX(Math.PI / 2);
-        const catMesh = new THREE.Mesh(catGeo, pal.exhaustHeader);
+        const catD =
+          pipeRadiusM *
+          2 *
+          (config.exhaust.catalyticConverter === 'stock_cat' ? 1.9 : 1.5);
+        const catMesh = createKitMesh(kit, 'exhaust_canister', pal.exhaustHeader, catD, catD, 0.19);
         catMesh.position.set(midX, midY, catZ);
         root.add(catMesh);
       }
 
       if (config.exhaust.resonator === 'helmholtz_resonator') {
-        const resGeo = trackGeo(new THREE.CylinderGeometry(pipeRadiusM * 1.55, pipeRadiusM * 1.55, 0.16, 16));
-        resGeo.rotateX(Math.PI / 2);
-        const res = new THREE.Mesh(resGeo, pal.chromePipe);
+        const resD = pipeRadiusM * 2 * 1.55;
+        const res = createKitMesh(kit, 'exhaust_canister', pal.chromePipe, resD, resD, 0.17);
         res.position.set(midX, midY, anchors.rearZ + 0.64);
         root.add(res);
       }
 
       const mufZ = tailZ - 0.12;
       if (config.exhaust.muffler === 'chambered_quiet') {
-        const mufGeo = trackGeo(new THREE.BoxGeometry(pipeRadiusM * 4.2, pipeRadiusM * 2.8, 0.24));
-        const muf = new THREE.Mesh(mufGeo, pal.dynoDrum);
+        const muf = createKitMesh(
+          kit,
+          'exhaust_canister',
+          pal.dynoDrum,
+          pipeRadiusM * 4.2,
+          pipeRadiusM * 2.8,
+          0.25
+        );
         muf.position.set(midX, midY, mufZ);
         root.add(muf);
       } else if (config.exhaust.muffler === 'turbo_flow') {
-        const mufGeo = trackGeo(new THREE.CylinderGeometry(pipeRadiusM * 2.1, pipeRadiusM * 2.1, 0.24, 18));
-        mufGeo.rotateX(Math.PI / 2);
-        const muf = new THREE.Mesh(mufGeo, pal.chromePipe);
+        const d = pipeRadiusM * 4.2;
+        const muf = createKitMesh(kit, 'exhaust_canister', pal.chromePipe, d, d, 0.25);
         muf.position.set(midX, midY, mufZ);
         root.add(muf);
       } else if (config.exhaust.muffler === 'straight_through_cannon') {
-        const mufGeo = trackGeo(new THREE.CylinderGeometry(pipeRadiusM * 1.8, pipeRadiusM * 1.8, 0.22, 18));
-        mufGeo.rotateX(Math.PI / 2);
-        const muf = new THREE.Mesh(mufGeo, pal.chromePipe);
+        const d = pipeRadiusM * 3.6;
+        const muf = createKitMesh(kit, 'exhaust_canister', pal.chromePipe, d, d, 0.23);
         muf.position.set(midX, midY, mufZ);
         root.add(muf);
       }
@@ -836,23 +729,22 @@ export function buildInductionAndExhaust(
         const tipX = midX + dtX;
         const tipLen = 0.15;
         const tipRadius = exitMode === 'quad_exit' ? pipeRadiusM * 0.85 : pipeRadiusM * 1.16;
-        const tipGeo = trackGeo(new THREE.CylinderGeometry(tipRadius, tipRadius * 0.95, tipLen, 18, 1, true));
-        tipGeo.rotateX(Math.PI / 2);
         const tipMat =
           config.exhaust.muffler === 'straight_through_cannon' ||
           config.exhaust.muffler === 'straight_pipe_none'
             ? pal.exhaustTitaniumTip
             : pal.chromePipe;
-        const tipMesh = new THREE.Mesh(tipGeo, tipMat);
+
+        const tipMesh = createKitMesh(
+          kit,
+          'exhaust_tip',
+          tipMat,
+          tipRadius * 2.08,
+          tipRadius * 2.08,
+          tipLen
+        );
         tipMesh.position.set(tipX, midY, tailZ + 0.04);
         root.add(tipMesh);
-
-        // Inner dark double-walled lip
-        const innerLipGeo = trackGeo(new THREE.CylinderGeometry(tipRadius * 0.84, tipRadius * 0.84, tipLen * 0.92, 16, 1, true));
-        innerLipGeo.rotateX(Math.PI / 2);
-        const innerLip = new THREE.Mesh(innerLipGeo, pal.dynoFrame);
-        innerLip.position.set(tipX, midY, tailZ + 0.036);
-        root.add(innerLip);
 
         exhaustTips.push({
           position: new THREE.Vector3(tipX, midY, tailZ + 0.115),

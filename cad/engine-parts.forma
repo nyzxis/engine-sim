@@ -1,0 +1,372 @@
+# APEX DYNO 3D — 37-Part Watertight Forma CAD Kit
+# Coordinate contract: exported directly to public/models/engine-parts.glb (Three.js Y-up).
+# Forma Z -> Three.Y, Forma X -> Three.X, Forma (-Y) -> Three.Z.
+
+# --- Batch 1: Internals & Valvetrain (10 parts) ---
+_pin_hole = cyl(0.112, 1.2, segs=16, axis=x)
+_relief = cyl(0.16, 0.14, segs=16)
+_skirt_cut = box(0.28, 1.2, 0.32)
+_under_cut = cyl(0.37, 0.32, segs=20, z0=-0.30)
+piston_forged = revolve([
+    (0.0, 0.28), (0.28, 0.28), (0.36, 0.25), (0.495, 0.25),
+    (0.495, 0.21), (0.445, 0.21), (0.445, 0.19), (0.495, 0.19),
+    (0.495, 0.155), (0.445, 0.155), (0.445, 0.135), (0.495, 0.135),
+    (0.495, 0.10), (0.445, 0.10), (0.445, 0.08), (0.495, 0.08),
+    (0.495, -0.28), (0.0, -0.28)
+  ], segs=28)
+  | cut(_under_cut)
+  | cut(_relief, at=[(0.22, 0.16, 0.24), (0.22, -0.16, 0.24), (-0.22, 0.16, 0.24), (-0.22, -0.16, 0.24)])
+  | cut(_skirt_cut, at=[(0.46, 0, -0.14), (-0.46, 0, -0.14)])
+  | cut(_pin_hole)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+wrist_pin = pipe(0.11, 0.068, 0.78, segs=20)
+  | rot(0, 90, 0)
+  | bevel(all, 0.008, segs=1)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_se_ring = cyl(0.24, 0.34, segs=20, axis=y)
+_be_ring = cyl(0.42, 0.42, segs=22, axis=y, at=(0, 0, -1.0))
+_shank = box(0.32, 0.34, 0.88, at=(0, 0, -0.50))
+_cap_bolts = cyl(0.065, 0.50, segs=6, at=[(0.36, 0, -0.92), (-0.36, 0, -0.92)])
+_h_pocket = box(0.16, 0.30, 0.56)
+_se_bore = cyl(0.125, 0.60, segs=18, axis=y)
+_be_bore = cyl(0.27, 0.65, segs=20, axis=y, at=(0, 0, -1.0))
+conrod_hbeam = _se_ring | add(_be_ring) | add(_shank) | add(_cap_bolts)
+  | cut(_h_pocket, at=[(0, 0.19, -0.50), (0, -0.19, -0.50)])
+  | cut(_se_bore) | cut(_be_bore)
+  | decimate(ratio=0.75)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_brk_cutter = box(1.2, 1.2, 0.9, at=(0.15, 0, -0.78), rot=(0, 28, 0))
+conrod_broken = _se_ring | move(0, 0, 0.30)
+  | add(box(0.30, 0.32, 0.78, at=(0, 0, -0.05)))
+  | cut(_h_pocket, at=[(0, 0.18, -0.05), (0, -0.18, -0.05)])
+  | cut(_se_bore, at=(0, 0, 0.30))
+  | cut(_brk_cutter, at=(0.15, 0, -0.46))
+  | decimate(ratio=0.75)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_cw_body = extrude2d([
+    (-0.24, 0.20), (-0.28, 1.05), (0.0, 1.26), (0.28, 1.05), (0.24, 0.20),
+    (0.68, -0.52), (0.94, -1.18), (0.48, -1.46), (0.0, -1.54), (-0.48, -1.46),
+    (-0.94, -1.18), (-0.68, -0.52)
+  ], -0.13, 0.13) | bevel(top_rim, 0.02, segs=1) | bevel(bottom_rim, 0.02, segs=1)
+_cw_holes = cyl(0.16, 0.5, segs=16, at=[(0, 0, 0), (0, 1.0, 0)])
+crank_web = _cw_body | cut(_cw_holes) | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+valve_poppet = revolve([
+    (0.0, -0.50), (0.23, -0.50), (0.23, -0.475), (0.19, -0.44),
+    (0.068, -0.35), (0.044, -0.22), (0.044, 0.44), (0.095, 0.455),
+    (0.095, 0.50), (0.0, 0.50)
+  ], segs=20) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_sp_pts = [(0.34 * cos(i / 40.0 * 3.5 * 2 * pi), 0.34 * sin(i / 40.0 * 3.5 * 2 * pi), (i / 40.0) * 0.864 + 0.068) for i in range(41)]
+_sp_prof = [(0.068 * cos(k * pi / 4), 0.068 * sin(k * pi / 4)) for k in range(8)]
+valve_spring = sweep(_sp_prof, _sp_pts) | align_z0(0.0)
+  | decimate(ratio=0.7)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+def pos_sin(a) = (sin(a) + abs(sin(a))) * 0.5
+def cam_r(i) = 0.34 + 0.32 * pos_sin(i / 36.0 * 2 * pi) * pos_sin(i / 36.0 * 2 * pi) * pos_sin(i / 36.0 * 2 * pi)
+_cam_pts = [(cam_r(i) * cos(i / 36.0 * 2 * pi), cam_r(i) * sin(i / 36.0 * 2 * pi)) for i in range(36)]
+cam_lobe = extrude2d(_cam_pts, -0.15, 0.15, holes=[[(0.18 * cos(k * pi / 6), 0.18 * sin(k * pi / 6)) for k in range(12)]])
+  | bevel(top_rim, 0.015, segs=1) | bevel(bottom_rim, 0.015, segs=1)
+  | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_cg_win = [(0.30 * cos(i * 2 * pi / 5), 0.30 * sin(i * 2 * pi / 5), 0.0) for i in range(5)]
+cam_gear = gear(36, module=0.0263, h=0.22, bore=0.14)
+  | add(cyl(0.20, 0.24, segs=18))
+  | cut(cyl(0.085, 0.4, segs=12), at=_cg_win)
+  | cut(cyl(0.11, 0.4, segs=16))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.65)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_fw_win = [(0.29 * cos(i * 2 * pi / 6), 0.29 * sin(i * 2 * pi / 6), 0.0) for i in range(6)]
+flywheel_ring = gear(48, module=0.020, h=0.11, bore=0.12)
+  | add(pipe(0.455, 0.34, 0.175, segs=28))
+  | add(cyl(0.21, 0.18, segs=20))
+  | cut(cyl(0.075, 0.4, segs=12), at=_fw_win)
+  | cut(cyl(0.09, 0.4, segs=16))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.55)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+# --- Batch 2: Modular Block, Head, Covers, Oil Pan & Rotary Core (9 parts) ---
+_blk_ribs = box(0.06, 0.98, 0.07, at=[(-0.49, 0, -0.22), (-0.49, 0, 0.02), (-0.49, 0, 0.24), (0.49, 0, -0.22), (0.49, 0, 0.02), (0.49, 0, 0.24)])
+_blk_studs = cyl(0.055, 0.08, segs=10, at=[(-0.41, -0.41, 0.45), (-0.41, 0.41, 0.45), (0.41, -0.41, 0.45), (0.41, 0.41, 0.45)])
+block_bay = box(0.96, 1.0, 1.0)
+  | add(_blk_ribs)
+  | add(_blk_studs)
+  | cut(cyl(0.368, 1.3, segs=24))
+  | cut(cyl(0.28, 1.3, segs=18, axis=y, at=(0, 0, -0.50)))
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_hd_towers = box(0.22, 1.0, 0.24, at=[(-0.26, 0, 0.38), (0.26, 0, 0.38)])
+_hd_ports = cyl(0.21, 0.14, segs=14, axis=x, at=[(-0.48, 0, -0.06), (0.48, 0, -0.06)])
+_hd_fins = box(0.05, 0.94, 0.06, at=[(-0.49, 0, 0.20), (0.49, 0, 0.20)])
+head_bay = box(0.94, 1.0, 0.84, at=(0, 0, -0.08))
+  | add(_hd_towers) | add(_hd_ports) | add(_hd_fins)
+  | cut(cyl(0.34, 0.28, segs=20, at=(0, 0, -0.46)))
+  | cut(cyl(0.11, 0.90, segs=12, at=(0, 0, 0.24)))
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_vc_ribs = box(0.12, 1.0, 0.20, at=[(-0.34, 0, 0.38), (-0.16, 0, 0.38), (0.16, 0, 0.38), (0.34, 0, 0.38)])
+_vc_boss = cyl(0.055, 0.16, segs=8, at=[(-0.44, -0.38, -0.32), (-0.44, 0.38, -0.32), (0.44, -0.38, -0.32), (0.44, 0.38, -0.32)])
+valve_cover_bay = box(0.94, 1.0, 0.68, at=(0, 0, -0.08))
+  | bevel(top_rim, 0.08, segs=1)
+  | add(box(1.0, 1.0, 0.14, at=(0, 0, -0.43)))
+  | add(_vc_ribs) | add(_vc_boss)
+  | cut(box(0.20, 1.1, 0.30, at=(0, 0, 0.32)))
+  | decimate(ratio=0.75)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_pan_fins = box(0.04, 0.60, 0.08, at=[(-0.24, -0.10, -0.46), (-0.08, -0.10, -0.46), (0.08, -0.10, -0.46), (0.24, -0.10, -0.46)])
+oil_pan = box(1.0, 1.0, 0.12, at=(0, 0, 0.44))
+  | add(box(0.84, 0.92, 0.46, at=(0, 0, 0.17)))
+  | add(box(0.72, 0.64, 0.40, at=(0, -0.10, -0.24)))
+  | add(_pan_fins)
+  | add(cyl(0.05, 0.10, segs=6, axis=x, at=(0.38, -0.18, -0.32)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+coil_pack = box(0.56, 0.56, 0.36, at=(0, 0, 0.24))
+  | bevel(top_rim, 0.04, segs=1)
+  | add(box(0.58, 0.08, 0.10, at=[(0, -0.16, 0.42), (0, 0.0, 0.42), (0, 0.16, 0.42)]))
+  | add(box(0.24, 0.28, 0.18, at=(0, -0.32, 0.22), rot=(-18, 0, 0)))
+  | add(cyl(0.14, 0.58, segs=12, at=(0, 0, -0.21)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+fuel_injector = revolve([
+    (0.0, -0.50), (0.065, -0.50), (0.065, -0.28), (0.115, -0.24),
+    (0.115, 0.18), (0.14, 0.22), (0.14, 0.36), (0.095, 0.38),
+    (0.095, 0.50), (0.0, 0.50)
+  ], segs=16)
+  | add(box(0.16, 0.24, 0.14, at=(0, -0.14, 0.16), rot=(-28, 0, 0)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_rot_e = 0.142623
+def ep_x(t, r) = _rot_e * cos(3 * t) + r * cos(t)
+def ep_y(t, r) = _rot_e * sin(3 * t) + r * sin(t)
+_rh_out = [(ep_x(i / 64.0 * 2 * pi, 1.24 + 0.055 * cos(24 * i / 64.0 * 2 * pi)),
+            ep_y(i / 64.0 * 2 * pi, 1.24 + 0.055 * cos(24 * i / 64.0 * 2 * pi))) for i in range(64)]
+_rh_in = [(ep_x(i / 64.0 * 2 * pi, 1.0), ep_y(i / 64.0 * 2 * pi, 1.0)) for i in range(64)]
+_rh_ears = cyl(0.14, 1.0, segs=12, at=[(1.15, 0.80, 0), (1.15, -0.80, 0), (-1.15, 0.80, 0), (-1.15, -0.80, 0), (0, 1.18, 0), (0, -1.18, 0)])
+_rh_plugs = cyl(0.10, 0.22, segs=12, axis=x, at=[(-1.12, -0.22, 0), (-1.12, 0.22, 0)])
+_rh_ports = cyl(0.20, 0.22, segs=12, axis=x, at=[(1.12, 0.26, 0), (1.12, -0.26, 0)])
+rotary_housing = extrude2d(_rh_out, -0.50, 0.50, holes=[_rh_in])
+  | add(_rh_ears) | add(_rh_plugs) | add(_rh_ports)
+  | cut(extrude2d(_rh_in, -0.60, 0.60))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.65)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+def rr_r(t) = 0.982 - 0.36 * abs(sin(1.5 * t))
+_rr_outer = [(rr_r(i / 54.0 * 2 * pi) * cos(i / 54.0 * 2 * pi), rr_r(i / 54.0 * 2 * pi) * sin(i / 54.0 * 2 * pi)) for i in range(54)]
+_rr_bore = [(0.26 * cos(k * 2 * pi / 18), 0.26 * sin(k * 2 * pi / 18)) for k in range(18)]
+rotary_rotor = extrude2d(_rr_outer, -0.46, 0.46, holes=[_rr_bore])
+  | cut(box(0.32, 0.14, 0.60), at=[(0.56 * cos(pi/3), 0.56 * sin(pi/3), 0)])
+  | rot(0, 0, 120)
+  | cut(box(0.32, 0.14, 0.60), at=[(0.56 * cos(pi/3), 0.56 * sin(pi/3), 0)])
+  | rot(0, 0, 120)
+  | cut(box(0.32, 0.14, 0.60), at=[(0.56 * cos(pi/3), 0.56 * sin(pi/3), 0)])
+  | rot(90, 0, 0)
+  | decimate(ratio=0.65)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_rp_bolts = cyl(0.11, 1.08, segs=10, at=[(1.20 * cos(i * pi / 4), 1.20 * sin(i * pi / 4), 0) for i in range(8)])
+rotary_plate = cyl(1.32, 1.0, segs=28)
+  | add(_rp_bolts)
+  | cut(cyl(0.24, 1.3, segs=18))
+  | decimate(ratio=0.75)
+  | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+# --- Batch 3: Forced Induction & Intake Hardware (9 parts) ---
+_snail_out = [( (0.72 + 0.30 * (i / 28.0)) * cos(i / 28.0 * 2 * pi),
+               (0.72 + 0.30 * (i / 28.0)) * sin(i / 28.0 * 2 * pi) ) for i in range(28)]
+_snail_in = [(0.34 * cos(k * pi / 9), 0.34 * sin(k * pi / 9)) for k in range(18)]
+_tv_scroll = extrude2d(_snail_out, -0.22, 0.22, holes=[_snail_in])
+  | bevel(top_rim, 0.11, segs=2) | bevel(bottom_rim, 0.11, segs=2)
+_tv_nozzle = cyl(0.24, 0.68, segs=14, axis=y, at=(0.76, 0.32, 0))
+_tv_nozzle_rim = pipe(0.28, 0.18, 0.08, segs=14) | rot(90, 0, 0) | move(0.76, 0.64, 0)
+_tv_inlet = pipe(0.44, 0.32, 0.32, segs=18, at=(0, 0, -0.22))
+_tv_backplate = pipe(0.68, 0.24, 0.14, segs=18, at=(0, 0, 0.18))
+turbo_volute = _tv_scroll | add(_tv_nozzle) | add(_tv_nozzle_rim) | add(_tv_inlet) | add(_tv_backplate)
+  | rot(90, 0, 0)
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+turbo_chra = cyl(0.31, 0.90, segs=18)
+  | add(cyl(0.42, 0.12, segs=18, at=[(0, 0, -0.34), (0, 0, 0.34)]))
+  | add(cyl(0.36, 0.06, segs=18, at=[(0, 0, -0.14), (0, 0, 0.0), (0, 0, 0.14)]))
+  | add(box(0.22, 0.16, 0.24, at=[(0, 0.36, 0), (0, -0.36, 0)]))
+  | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_imp_hub = revolve([(0.0, -0.21), (0.085, -0.21), (0.14, -0.02), (0.28, 0.18), (0.28, 0.21), (0.0, 0.21)], segs=18)
+_imp_nut = cyl(0.085, 0.12, segs=6, at=(0, 0, -0.19))
+_imp_blade = box(0.34, 0.035, 0.26, at=(0.28, 0, 0.02), rot=(26, 18, 12))
+turbo_impeller = _imp_hub | add(_imp_nut)
+  | add(_imp_blade | radial(9, r=0.0, axis=z))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_af_base = [((0.44 + 0.06 * cos(16 * k / 48.0 * 2 * pi)) * cos(k / 48.0 * 2 * pi),
+             (0.44 + 0.06 * cos(16 * k / 48.0 * 2 * pi)) * sin(k / 48.0 * 2 * pi)) for k in range(48)]
+_af_tip = [((0.26 + 0.04 * cos(16 * k / 48.0 * 2 * pi)) * cos(k / 48.0 * 2 * pi),
+            (0.26 + 0.04 * cos(16 * k / 48.0 * 2 * pi)) * sin(k / 48.0 * 2 * pi)) for k in range(48)]
+air_filter_cone = loft([(-0.42, _af_tip), (0.36, _af_base)])
+  | add(cyl(0.34, 0.22, segs=18, at=(0, 0, 0.40)))
+  | add(cyl(0.30, 0.12, segs=18, at=(0, 0, -0.44)))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.58)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_sc_fins = box(0.06, 0.90, 0.14, at=[(-0.30, 0, 0.43), (-0.15, 0, 0.43), (0.0, 0, 0.43), (0.15, 0, 0.43), (0.30, 0, 0.43)])
+sc_blower_case = box(0.98, 0.96, 0.78, at=(0, 0, -0.04))
+  | bevel(vertical, 0.08, segs=1)
+  | add(box(0.86, 0.98, 0.14, at=(0, 0, -0.43)))
+  | add(_sc_fins)
+  | add(cyl(0.20, 0.12, segs=16, axis=y, at=(0, 0.48, 0)))
+  | cut(cyl(0.25, 1.2, segs=16, axis=y, at=[(-0.20, 0, -0.05), (0.20, 0, -0.05)]))
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_hr_pts = [((0.33 + 0.16 * cos(3 * i / 30.0 * 2 * pi)) * cos(i / 30.0 * 2 * pi),
+            (0.33 + 0.16 * cos(3 * i / 30.0 * 2 * pi)) * sin(i / 30.0 * 2 * pi)) for i in range(30)]
+sc_helical_rotor = extrude2d(_hr_pts, -0.44, 0.44)
+  | deform("twist", axis=z, angle=140, subdivs=8)
+  | add(cyl(0.14, 1.0, segs=12))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.16)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_wg_bolts = cyl(0.045, 0.08, segs=6, at=[(0.30 * cos(k * pi / 3), 0.30 * sin(k * pi / 3), 0.14) for k in range(6)])
+wastegate_bov = revolve([
+    (0.0, -0.50), (0.26, -0.50), (0.26, -0.42), (0.18, -0.38),
+    (0.18, -0.08), (0.36, 0.02), (0.36, 0.14), (0.28, 0.14),
+    (0.28, 0.22), (0.34, 0.24), (0.34, 0.34), (0.26, 0.36),
+    (0.26, 0.46), (0.14, 0.50), (0.0, 0.50)
+  ], segs=18)
+  | add(_wg_bolts)
+  | add(cyl(0.05, 0.18, segs=8, axis=x, at=(0.34, 0, 0.28)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_ic_plates = box(0.72, 0.96, 0.055, at=[(0, 0, -0.32), (0, 0, -0.16), (0, 0, 0.0), (0, 0, 0.16), (0, 0, 0.32)])
+_ic_tanks = box(0.14, 0.92, 0.94, at=[(-0.42, 0, 0), (0.42, 0, 0)]) | bevel(all, 0.04, segs=1)
+intercooler_core = box(0.68, 0.88, 0.92)
+  | add(_ic_plates) | add(_ic_tanks)
+  | add(pipe(0.16, 0.11, 0.14, segs=14) | rot(0, 90, 0) | move(-0.50, 0, 0.24))
+  | add(pipe(0.16, 0.11, 0.14, segs=14) | rot(0, 90, 0) | move(0.50, 0, 0.24))
+  | add(cyl(0.05, 0.10, segs=10, at=[(-0.24, 0, 0.49), (0.24, 0, 0.49)]))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_ip_front = [(-0.27, -0.22), (0.27, -0.22), (0.27, 0.22), (-0.27, 0.22)]
+_ip_rear = [(-0.18, -0.15), (0.18, -0.15), (0.18, 0.15), (-0.18, 0.15)]
+intake_plenum = loft([(-0.46, _ip_front), (0.48, _ip_rear)])
+  | bevel(sharp, 0.03, segs=1)
+  | add(box(0.32, 0.12, 0.88, at=(0, -0.20, 0)))
+  | add(pipe(0.19, 0.14, 0.10, segs=18, at=(0, 0, -0.50)))
+  | rot(90, 0, 0)
+  | decimate(ratio=0.75)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+# --- Batch 4: Velocity Stacks, Exhaust Hardware, Accessories & Dyno Brake (9 parts) ---
+velocity_stack = revolve([
+    (0.18, 0.0), (0.38, 0.0), (0.38, 0.12), (0.28, 0.14),
+    (0.27, 0.56), (0.36, 0.80), (0.50, 0.94), (0.50, 1.0),
+    (0.41, 1.0), (0.29, 0.82), (0.20, 0.55), (0.18, 0.0)
+  ], segs=22) | align_z0(0.0)
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_ef_outer = [(0.50, 0.0), (0.26, 0.34), (-0.26, 0.34), (-0.50, 0.0), (-0.26, -0.34), (0.26, -0.34)]
+_ef_port = [(0.19 * cos(k * pi / 6), 0.17 * sin(k * pi / 6)) for k in range(12)]
+_ef_b1 = [(0.36 + 0.055 * cos(k * pi / 4), 0.055 * sin(k * pi / 4)) for k in range(8)]
+_ef_b2 = [(-0.36 + 0.055 * cos(k * pi / 4), 0.055 * sin(k * pi / 4)) for k in range(8)]
+exhaust_flange = extrude2d(_ef_outer, -0.09, 0.09, holes=[_ef_port, _ef_b1, _ef_b2])
+  | bevel(top_rim, 0.015, segs=1) | bevel(bottom_rim, 0.015, segs=1)
+  | rot(0, 90, 0) | rot(90, 0, 0)
+  | decimate(ratio=0.78)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+exhaust_canister = revolve([
+    (0.0, -0.50), (0.24, -0.50), (0.24, -0.42), (0.48, -0.30),
+    (0.48, -0.10), (0.50, -0.08), (0.50, -0.05), (0.48, -0.03),
+    (0.48, 0.03), (0.50, 0.05), (0.50, 0.08), (0.48, 0.10),
+    (0.48, 0.30), (0.24, 0.42), (0.24, 0.50), (0.0, 0.50)
+  ], segs=22) | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_et_cut = box(1.5, 1.5, 0.8, at=(0, 0.36, 0.66), rot=(32, 0, 0))
+exhaust_tip = pipe(0.49, 0.40, 1.0, segs=22)
+  | add(cyl(0.50, 0.12, segs=22, at=(0, 0, -0.40)) | cut(cyl(0.40, 0.25, segs=22, at=(0, 0, -0.40))))
+  | cut(_et_cut)
+  | rot(90, 0, 0)
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_cp_pockets = cyl(0.085, 0.4, segs=10, at=[(0.26 * cos(i * pi / 3), 0.26 * sin(i * pi / 3), 0) for i in range(6)])
+crank_pulley = revolve([
+    (0.0, -0.13), (0.14, -0.13), (0.14, -0.08), (0.42, -0.08),
+    (0.42, -0.12), (0.50, -0.12), (0.50, -0.06), (0.46, -0.04),
+    (0.50, -0.02), (0.50, 0.02), (0.46, 0.04), (0.50, 0.06),
+    (0.50, 0.12), (0.42, 0.12), (0.42, 0.08), (0.18, 0.08),
+    (0.18, 0.13), (0.0, 0.13)
+  ], segs=22)
+  | add(cyl(0.11, 0.32, segs=6))
+  | cut(_cp_pockets)
+  | rot(90, 0, 0)
+  | decimate(ratio=0.68)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+accessory_starter = cyl(0.32, 0.84, segs=18, at=(0, -0.06, -0.04))
+  | add(cyl(0.19, 0.56, segs=14, at=(0, 0.26, -0.06)))
+  | add(cyl(0.22, 0.26, segs=16, at=(0, -0.06, 0.38)))
+  | add(box(0.74, 0.18, 0.10, at=(0, -0.06, 0.26)) | bevel(sharp, 0.03, segs=1))
+  | rot(90, 0, 0)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+_alt_slots = box(0.10, 0.18, 0.36, at=[(0.48 * cos(k * pi / 4), 0.48 * sin(k * pi / 4), 0) for k in range(8)])
+accessory_alternator = cyl(0.48, 0.88, segs=20)
+  | add(cyl(0.50, 0.14, segs=20, at=[(0, 0, -0.32), (0, 0, 0.32)]))
+  | add(box(0.22, 0.28, 0.28, at=[(0, 0.46, 0), (0, -0.46, 0)]))
+  | add(cyl(0.14, 0.16, segs=12, at=(0, 0, -0.46)))
+  | cut(_alt_slots)
+  | rot(90, 0, 0)
+  | decimate(ratio=0.72)
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+oil_filter = cyl(0.30, 0.72, segs=14, at=(0, 0, 0.14))
+  | add(cyl(0.31, 0.18, segs=20, at=(0, 0, -0.32)))
+  | add(cyl(0.27, 0.12, segs=18, at=(0, 0, -0.44)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+
+dyno_brake_drum = cyl(0.46, 0.96, segs=24)
+  | add(cyl(0.50, 0.08, segs=24, at=[(0, 0, -0.34), (0, 0, -0.17), (0, 0, 0.0), (0, 0, 0.17), (0, 0, 0.34)]))
+  | add(cyl(0.48, 0.08, segs=12, at=[(0, 0, -0.46), (0, 0, 0.46)]))
+  | add(box(0.22, 1.02, 0.14, at=(0, 0, 0)))
+  | add(box(1.02, 0.22, 0.14, at=(0, 0, 0)))
+  | unwrap(angle=45, margin=0.01) | smooth(angle=35) | rot(90, 0, 0)
+
+# --- Final Size Budget Decimation Pass (keeps <= 800 KB total GLB) ---
+dyno_brake_drum = dyno_brake_drum | decimate(ratio=0.45) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+turbo_chra = turbo_chra | decimate(ratio=0.52) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+cam_lobe = cam_lobe | decimate(ratio=0.50) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+exhaust_canister = exhaust_canister | decimate(ratio=0.58) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+flywheel_ring = flywheel_ring | decimate(ratio=0.68) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+cam_gear = cam_gear | decimate(ratio=0.72) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+rotary_plate = rotary_plate | decimate(ratio=0.60) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+wastegate_bov = wastegate_bov | decimate(ratio=0.65) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+crank_pulley = crank_pulley | decimate(ratio=0.68) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+valve_spring = valve_spring | decimate(ratio=0.68) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+turbo_volute = turbo_volute | decimate(ratio=0.72) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+accessory_alternator = accessory_alternator | decimate(ratio=0.72) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+exhaust_flange = exhaust_flange | decimate(ratio=0.72) | unwrap(angle=45, margin=0.01) | smooth(angle=35)
+rotary_housing = rotary_housing | decimate(ratio=0.76) | unwrap(angle=45, margin=0.01) | smooth(angle=35)

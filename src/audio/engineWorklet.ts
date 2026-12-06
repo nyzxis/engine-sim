@@ -21,6 +21,7 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     this.hasDualBankWidth = false;
     this.isDirectInjection = false;
     this.camLopeFactor = 0.2;
+    this.displacementL = 2.0;
 
     // Live smoothed state targets & mixer channel weights
     this.targetRpm = 950;
@@ -51,8 +52,11 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
 
     // Fast LCG PRNG
     this.rng = 133742069;
+    this.prevNoise = 0;
     this.cylJitter = new Float32Array(16);
     for (let i = 0; i < 16; i++) this.cylJitter[i] = 1.0;
+    this.prevCylDeg = new Float32Array(16);
+    for (let i = 0; i < 16; i++) this.prevCylDeg[i] = 999;
 
     // Bank propagation ring buffers (size 2048 power of 2)
     this.bufMask = 2047;
@@ -60,31 +64,44 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
     this.bankR = new Float32Array(2048);
     this.writeIdx = 0;
 
-    // Exhaust 1D waveguide buffers (size 2048)
+    // 2-pole damped exhaust waveguides (prevents high-RPM Karplus-Strong metallic ring)
     this.wg1L = new Float32Array(2048);
     this.wg1R = new Float32Array(2048);
     this.wg2L = new Float32Array(2048);
     this.wg2R = new Float32Array(2048);
     this.wgIdx = 0;
 
-    // Filter & DC blocker states
-    this.lp1L = 0;
-    this.lp1R = 0;
-    this.lp2L = 0;
-    this.lp2R = 0;
+    // Filter, gas-roar & SVF formant states
+    this.lp1aL = 0; this.lp1bL = 0;
+    this.lp1aR = 0; this.lp1bR = 0;
+    this.lp2aL = 0; this.lp2bL = 0;
+    this.lp2aR = 0; this.lp2bR = 0;
     this.intakeLp = 0;
+    this.intakeHp = 0;
     this.fanLp = 0;
-    this.dcPrevInL = 0;
-    this.dcPrevOutL = 0;
-    this.dcPrevInR = 0;
-    this.dcPrevOutR = 0;
+    this.pinkState = 0;
+    this.gasBandLp = 0;
+    this.gasHighLp = 0;
+    this.popLpL = 0;
+
+    // 3 stereo SVF resonator states (sub chest, header bark, scream formant)
+    this.svf1LowL = 0; this.svf1BandL = 0;
+    this.svf1LowR = 0; this.svf1BandR = 0;
+    this.svf2LowL = 0; this.svf2BandL = 0;
+    this.svf2LowR = 0; this.svf2BandR = 0;
+    this.svf3LowL = 0; this.svf3BandL = 0;
+    this.svf3LowR = 0; this.svf3BandR = 0;
+
+    // DC blocker states
+    this.dcPrevInL = 0; this.dcPrevOutL = 0;
+    this.dcPrevInR = 0; this.dcPrevOutR = 0;
 
     // Envelopes
     this.popEnv = 0;
-    this.popFreqPhase = 0;
+    this.popPhase = 0;
     this.knockEnv = 0;
+    this.knockPhase = 0;
     this.diTickEnv = 0;
-    this.prevStrokeIndex = new Int32Array(16).fill(-1);
 
     this.port.onmessage = (e) => {
       const msg = e.data;
@@ -106,6 +123,7 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
         this.hasDualBankWidth = !!msg.hasDualBankWidth;
         this.isDirectInjection = !!msg.isDirectInjection;
         this.camLopeFactor = msg.camLopeFactor ?? 0.2;
+        this.displacementL = Math.max(0.25, msg.displacementL ?? 2.0);
       } else if (msg.type === 'state') {
         this.targetRpm = msg.rpm ?? 0;
         this.targetThrottle = msg.throttle ?? 0;
@@ -144,21 +162,37 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
 
     const sr = this.sampleRate;
     const cycleDeg = this.isRotary ? 360 : 720;
-    const blowdownDeg = this.isRotary ? 56 : 82;
+    const blowdownDeg = this.isRotary ? 58 : 84;
     const intakeStartDeg = this.isRotary ? 185 : 370;
     const intakeLenDeg = this.isRotary ? 95 : 155;
 
-    const unitScale = 1.12 / Math.sqrt(Math.max(1, this.unitCount));
+    const unitScale = 1.1 / Math.sqrt(Math.max(1, this.unitCount));
     const revStepMult = 6.0 / sr;
     const mask = this.bufMask;
 
-    const totalDamp = Math.min(0.84, Math.max(0.08, this.mufflerDamp * 0.72 + this.catDamp * 0.28));
-    const lpAlpha1 = 1 - totalDamp * 0.65;
-    const lpAlpha2 = 1 - totalDamp * 0.82;
-    const feedbackGain1 = (this.hasResonator ? 0.36 : 0.48) * (1 - totalDamp * 0.42);
-    const feedbackGain2 = 0.44 * (1 - totalDamp * 0.48);
+    // Heavily damped 2-pole waveguide loop: exhaust gas acoustics without metallic coin/tube ring
+    const totalDamp = Math.min(0.86, Math.max(0.08, this.mufflerDamp * 0.72 + this.catDamp * 0.28));
+    const wgLpAlpha = Math.max(0.14, 0.45 - totalDamp * 0.27);
+    const feedbackGain1 = (this.hasResonator ? 0.14 : 0.22) * (1 - totalDamp * 0.45);
+    const feedbackGain2 = 0.16 * (1 - totalDamp * 0.5);
+
+    // Precompute stable SVF resonator coefficients (f = 2*sin(pi*fc/sr) capped <= 0.35)
+    const subFc = Math.max(68, Math.min(118, 114 - this.displacementL * 4.5));
+    const f1 = Math.min(0.25, 2 * Math.sin((Math.PI * subFc) / sr));
+    const q1 = 1.05;
+
+    const headerFc = this.isRotary ? 660 : this.hasDualBankWidth ? 340 : 420;
+    const f2 = Math.min(0.28, 2 * Math.sin((Math.PI * headerFc) / sr));
+    const q2 = 0.82;
+
+    const screamFc = this.isRotary ? 1680 : 1220;
+    const f3 = Math.min(0.32, 2 * Math.sin((Math.PI * screamFc) / sr));
+    const q3 = 0.92;
+    const screamGain = (1 - totalDamp * 0.72) * 0.34;
 
     const fanActivity = Math.max(0, Math.min(1, (this.coolantTempC - 88) / 22));
+    const knockInc = (2 * Math.PI * 245) / sr;
+    const popInc = (2 * Math.PI * 108) / sr;
 
     for (let s = 0; s < outL.length; s++) {
       this.curRpm += (this.targetRpm - this.curRpm) * 0.0028;
@@ -171,21 +205,26 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
       const rpm = this.curRpm;
       const thr = this.curThrottle;
       const load = this.curLoad;
-      const rpmMorph = Math.min(1, Math.max(0, (rpm - 1200) / 7200));
+      const rpmMorph = Math.min(1, Math.max(0, (rpm - 1100) / 7600));
 
       this.crankDeg = (this.crankDeg + rpm * revStepMult) % cycleDeg;
 
+      const rawNoise = this.nextRand();
+      const hpNoise = rawNoise - this.prevNoise;
+      this.prevNoise = rawNoise;
+      this.pinkState = this.pinkState * 0.94 + rawNoise * 0.06;
+
       let intakeSample = 0;
       let mechSample = 0;
+      let cylFlowAccum = 0;
 
       const activeComb = (this.running || this.cranking) && !this.seized && rpm > 40;
       const firingPower = this.running && !this.revLimiterCut
-        ? 0.24 + 0.56 * thr + 0.25 * load + Math.max(0, this.targetBoost) * 0.012
+        ? 0.24 + 0.56 * thr + 0.24 * load + Math.max(0, this.targetBoost) * 0.011
         : this.cranking
           ? 0.1
           : 0.04;
 
-      // Cam-overlap idle chop for sport/race cams below 1850 RPM
       const lopeAmt = !this.isRotary && this.camLopeFactor > 0.25 && rpm < 1850
         ? (1 - Math.max(0, (rpm - 900) / 950)) * this.camLopeFactor
         : 0;
@@ -200,17 +239,17 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
           let d = this.crankDeg - phase;
           if (d < 0) d += cycleDeg;
 
-          const strokeId = Math.floor((this.crankDeg + 1) / cycleDeg);
-          if (this.prevStrokeIndex[i] !== strokeId && d < 12) {
-            this.prevStrokeIndex[i] = strokeId;
-            this.cylJitter[i] = 0.93 + Math.abs(this.nextRand()) * 0.14;
+          // Accurate per-cylinder cycle wrap trigger (works cleanly for every firing phase)
+          if (d < this.prevCylDeg[i]) {
+            this.cylJitter[i] = 0.94 + Math.abs(this.nextRand()) * 0.12;
             if (this.isDirectInjection && this.running) {
-              this.diTickEnv = Math.max(this.diTickEnv, 0.24);
+              this.diTickEnv = Math.max(this.diTickEnv, 0.2);
             }
             if (st === 1 || (this.rodKnockLevel > 0.16 && i === 0)) {
-              this.knockEnv = Math.max(this.knockEnv, 0.35 + this.rodKnockLevel * 0.78);
+              this.knockEnv = Math.max(this.knockEnv, 0.36 + this.rodKnockLevel * 0.74);
             }
           }
+          this.prevCylDeg[i] = d;
 
           let pulse = 0;
 
@@ -218,27 +257,25 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
             const u = d / blowdownDeg;
             const statusScale = st === 2 ? 0.34 : st === 1 ? 0.88 : 1.0;
 
-            // RPM-morphed combustion pressure curve: deep low-RPM thump -> tight high-RPM harmonic howl
-            const decayRate = 2.25 + rpmMorph * 1.95;
-            const thump = Math.sin(Math.PI * Math.pow(u, 0.54)) * Math.exp(-decayRate * u);
-            const harmonicFreq = 2.8 + rpmMorph * 2.4;
-            const valveCrack =
-              Math.sin(Math.PI * harmonicFreq * u) *
-              Math.exp(-(6.0 + rpmMorph * 2.5) * u) *
-              (0.24 + 0.68 * thr + 0.25 * rpmMorph);
-            const turbNoise = this.nextRand() * Math.exp(-4.2 * u) * (0.14 + 0.36 * thr);
+            // Asymmetric blowdown wave + warm 2nd harmonic punch that attenuates cleanly at high RPM
+            const rise = Math.sin(Math.PI * Math.pow(u, 0.42));
+            const thump = rise * Math.exp(-(2.35 + rpmMorph * 1.35) * u);
+            const body2Weight = (0.28 + 0.44 * thr) * (1 - 0.54 * rpmMorph);
+            const body2 = Math.sin(2 * Math.PI * Math.pow(u, 0.56)) * Math.exp(-3.4 * u) * body2Weight;
+            const pulseGas = this.pinkState * 3.8 * Math.exp(-3.6 * u) * (0.22 + 0.48 * thr);
 
             pulse =
-              (thump * 1.18 + valveCrack * 0.48 + turbNoise) *
+              (thump * 1.18 + body2 + pulseGas) *
               firingPower *
               statusScale *
               this.cylJitter[i] *
               lopeWave;
+            cylFlowAccum += Math.max(0, thump * firingPower * statusScale);
 
-            if (this.isRotary && this.portingStyle >= 2 && rpm < 2800 && u < 0.45) {
-              const brapGate = 1 - Math.max(0, (rpm - 1400) / 1400);
-              const overlap = Math.sin(u * Math.PI * 5) * Math.exp(-5 * u) * brapGate;
-              pulse *= 0.85 + 0.58 * overlap;
+            if (this.isRotary && this.portingStyle >= 2 && rpm < 2900 && u < 0.48) {
+              const brapGate = 1 - Math.max(0, (rpm - 1400) / 1500);
+              const overlap = Math.sin(u * Math.PI * 4) * Math.exp(-4.5 * u) * brapGate;
+              pulse *= 0.86 + 0.55 * overlap;
             }
           }
 
@@ -247,9 +284,9 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
           if (di < intakeLenDeg && !this.cranking) {
             const ui = di / intakeLenDeg;
             const suckWave = Math.sin(Math.PI * ui) * Math.exp(-1.7 * ui);
-            const airRush = this.nextRand() * Math.sin(Math.PI * ui);
+            const airRush = rawNoise * Math.sin(Math.PI * ui);
             intakeSample +=
-              (suckWave * 0.34 + airRush * 0.28) *
+              (suckWave * 0.34 + airRush * 0.32) *
               (0.14 + 0.86 * thr) *
               this.itbIntakeGain;
           }
@@ -271,89 +308,153 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
           }
         }
 
-        const floatJitter = this.valveFloat ? Math.abs(this.nextRand()) * 0.32 : 0;
+        const floatJitter = this.valveFloat ? Math.abs(rawNoise) * 0.24 : 0;
         mechSample =
-          this.nextRand() *
-          (0.035 + rpmMorph * 0.095 + floatJitter) *
+          (this.pinkState * 0.45 + rawNoise * 0.04) *
+          (0.06 + rpmMorph * 0.14 + floatJitter) *
           this.mechanicalGain;
 
+        // Crisp DI click at idle that naturally masks under load above 2800 RPM
         if (this.diTickEnv > 0.004) {
-          mechSample += Math.sin(this.diTickEnv * 65) * this.diTickEnv * 0.16;
-          this.diTickEnv *= 0.94;
+          const diMask = Math.max(0, 1 - Math.max(0, rpm - 1050) / 1800);
+          mechSample += hpNoise * this.diTickEnv * 0.18 * diMask;
+          this.diTickEnv *= 0.84;
         }
 
+        // Authentic heavy bottom-end 245 Hz rod-bearing thud (no FM coin chirp)
         if (this.knockEnv > 0.004) {
-          mechSample += Math.sin(this.knockEnv * 45) * this.knockEnv * 0.42;
-          this.knockEnv *= 0.992;
+          this.knockPhase += knockInc;
+          mechSample += Math.sin(this.knockPhase) * this.knockEnv * 0.38;
+          this.knockEnv *= 0.986;
         }
       }
 
       // Cooling fan aero hum
       if (fanActivity > 0.05 && !this.seized) {
-        this.fanLp += (this.nextRand() * 0.08 * fanActivity - this.fanLp) * 0.03;
+        this.fanLp += (rawNoise * 0.08 * fanActivity - this.fanLp) * 0.03;
         mechSample += this.fanLp;
       }
+
+      // Continuous pressurized exhaust gas roar (creates high-RPM F1/rotary/turbo rush without metal clang)
+      this.gasHighLp += (rawNoise - this.gasHighLp) * (0.28 + rpmMorph * 0.35);
+      this.gasBandLp += (this.gasHighLp - this.gasBandLp) * 0.06;
+      const gasShaped = this.gasHighLp - this.gasBandLp;
+      const engineBrakeVacuum =
+        this.running && thr < 0.12 && rpm > 1900 ? (1 - thr / 0.12) * Math.min(1, (rpm - 1900) / 5000) * 0.14 : 0;
+      const gasRoarDrive =
+        activeComb && !this.cranking
+          ? (cylFlowAccum * unitScale * 0.38 + (0.04 + 0.32 * thr) * Math.pow(rpmMorph, 1.45) + engineBrakeVacuum) *
+            (0.45 + (1 - totalDamp) * 0.72)
+          : 0;
+      const gasRoar = gasShaped * gasRoarDrive;
 
       // Overrun decel burble / crackle & anti-lag pops
       if (
         this.running &&
         !this.seized &&
-        ((thr < 0.14 && rpm > 2500) || this.antiLag || this.revLimiterCut)
+        ((thr < 0.14 && rpm > 2400) || this.antiLag || this.revLimiterCut)
       ) {
         const popChance = this.revLimiterCut
-          ? 0.0048
+          ? 0.0045
           : this.antiLag
-            ? 0.0032
-            : (1 - totalDamp) * 0.00085;
-        if (Math.abs(this.nextRand()) > 1 - popChance) {
-          this.popEnv = 0.58 + Math.abs(this.nextRand()) * 0.68;
+            ? 0.003
+            : (1 - totalDamp) * 0.0008;
+        if (Math.abs(rawNoise) > 1 - popChance) {
+          this.popEnv = 0.56 + Math.abs(this.nextRand()) * 0.62;
         }
       }
       let popSample = 0;
       if (this.popEnv > 0.005) {
-        this.popFreqPhase += 0.11;
+        this.popPhase += popInc * (0.85 + 0.3 * this.popEnv);
+        this.popLpL += (rawNoise * 0.65 - this.popLpL) * 0.25;
         popSample =
-          (this.nextRand() * 0.72 + Math.sin(this.popFreqPhase) * 0.46) *
+          (this.popLpL + Math.sin(this.popPhase) * 0.42) *
           this.popEnv *
-          (1.12 - totalDamp * 0.65);
-        this.popEnv *= 0.986;
+          (1.08 - totalDamp * 0.62);
+        this.popEnv *= 0.985;
       }
 
-      const rawBankL = this.bankL[this.writeIdx] * unitScale + popSample;
-      const rawBankR = this.bankR[this.writeIdx] * unitScale + popSample;
+      const rawBankL = this.bankL[this.writeIdx] * unitScale + popSample + gasRoar * 0.92;
+      const rawBankR = this.bankR[this.writeIdx] * unitScale + popSample + gasRoar * 1.04;
       this.bankL[this.writeIdx] = 0;
       this.bankR[this.writeIdx] = 0;
       this.writeIdx = (this.writeIdx + 1) & mask;
 
-      const r1Idx = (this.wgIdx - this.pipeDelay1) & mask;
-      const r2Idx = (this.wgIdx - this.pipeDelay2) & mask;
+      // Stereo decorrelated heavily-damped waveguides
+      const r1L = (this.wgIdx - this.pipeDelay1) & mask;
+      const r1R = (this.wgIdx - (this.pipeDelay1 + 7)) & mask;
+      const r2L = (this.wgIdx - this.pipeDelay2) & mask;
+      const r2R = (this.wgIdx - (this.pipeDelay2 + 13)) & mask;
 
-      this.lp1L += (this.wg1L[r1Idx] - this.lp1L) * lpAlpha1;
-      this.lp1R += (this.wg1R[r1Idx] - this.lp1R) * lpAlpha1;
-      this.lp2L += (this.wg2L[r2Idx] - this.lp2L) * lpAlpha2;
-      this.lp2R += (this.wg2R[r2Idx] - this.lp2R) * lpAlpha2;
+      this.lp1aL += (this.wg1L[r1L] - this.lp1aL) * wgLpAlpha;
+      this.lp1bL += (this.lp1aL - this.lp1bL) * wgLpAlpha;
+      this.lp1aR += (this.wg1R[r1R] - this.lp1aR) * wgLpAlpha;
+      this.lp1bR += (this.lp1aR - this.lp1bR) * wgLpAlpha;
 
-      const wg1OutL = rawBankL + this.lp1L * feedbackGain1;
-      const wg1OutR = rawBankR + this.lp1R * feedbackGain1;
-      const wg2OutL = wg1OutL * 0.72 + this.lp2L * feedbackGain2;
-      const wg2OutR = wg1OutR * 0.72 + this.lp2R * feedbackGain2;
+      this.lp2aL += (this.wg2L[r2L] - this.lp2aL) * wgLpAlpha;
+      this.lp2bL += (this.lp2aL - this.lp2bL) * wgLpAlpha;
+      this.lp2aR += (this.wg2R[r2R] - this.lp2aR) * wgLpAlpha;
+      this.lp2bR += (this.lp2aR - this.lp2bR) * wgLpAlpha;
 
-      const satDrive = 1.35 + (1 - totalDamp) * 1.45 + thr * 0.85;
-      this.wg1L[this.wgIdx] = Math.tanh(wg1OutL * satDrive) * 0.78;
-      this.wg1R[this.wgIdx] = Math.tanh(wg1OutR * satDrive) * 0.78;
-      this.wg2L[this.wgIdx] = Math.tanh(wg2OutL * satDrive) * 0.78;
-      this.wg2R[this.wgIdx] = Math.tanh(wg2OutR * satDrive) * 0.78;
+      const wg1OutL = rawBankL + this.lp1bL * feedbackGain1;
+      const wg1OutR = rawBankR + this.lp1bR * feedbackGain1;
+      const wg2OutL = wg1OutL * 0.78 + this.lp2bL * feedbackGain2;
+      const wg2OutR = wg1OutR * 0.78 + this.lp2bR * feedbackGain2;
+
+      const satDrive = 1.25 + (1 - totalDamp) * 1.2 + thr * 0.75;
+      this.wg1L[this.wgIdx] = Math.tanh(wg1OutL * satDrive) * 0.76;
+      this.wg1R[this.wgIdx] = Math.tanh(wg1OutR * satDrive) * 0.76;
+      this.wg2L[this.wgIdx] = Math.tanh(wg2OutL * satDrive) * 0.76;
+      this.wg2R[this.wgIdx] = Math.tanh(wg2OutR * satDrive) * 0.76;
       this.wgIdx = (this.wgIdx + 1) & mask;
 
-      this.intakeLp += (intakeSample * unitScale - this.intakeLp) * (0.14 + thr * 0.28);
+      // Parallel 2-pole SVF body formants (chest sub + header bark + high-RPM scream)
+      const hp1L = wg2OutL - this.svf1LowL - q1 * this.svf1BandL;
+      this.svf1BandL += f1 * hp1L;
+      this.svf1LowL += f1 * this.svf1BandL;
+
+      const hp1R = wg2OutR - this.svf1LowR - q1 * this.svf1BandR;
+      this.svf1BandR += f1 * hp1R;
+      this.svf1LowR += f1 * this.svf1BandR;
+
+      const hp2L = wg2OutL - this.svf2LowL - q2 * this.svf2BandL;
+      this.svf2BandL += f2 * hp2L;
+      this.svf2LowL += f2 * this.svf2BandL;
+
+      const hp2R = wg2OutR - this.svf2LowR - q2 * this.svf2BandR;
+      this.svf2BandR += f2 * hp2R;
+      this.svf2LowR += f2 * this.svf2BandR;
+
+      const hp3L = wg2OutL - this.svf3LowL - q3 * this.svf3BandL;
+      this.svf3BandL += f3 * hp3L;
+      this.svf3LowL += f3 * this.svf3BandL;
+
+      const hp3R = wg2OutR - this.svf3LowR - q3 * this.svf3BandR;
+      this.svf3BandR += f3 * hp3R;
+      this.svf3LowR += f3 * this.svf3BandR;
+
+      const exhFormedL =
+        wg2OutL * 0.56 +
+        this.svf1BandL * 0.34 +
+        this.svf2BandL * 0.28 +
+        this.svf3BandL * screamGain * (0.25 + 0.75 * rpmMorph);
+      const exhFormedR =
+        wg2OutR * 0.56 +
+        this.svf1BandR * 0.34 +
+        this.svf2BandR * 0.28 +
+        this.svf3BandR * screamGain * (0.25 + 0.75 * rpmMorph);
+
+      this.intakeLp += (intakeSample * unitScale - this.intakeLp) * (0.14 + thr * 0.26);
+      this.intakeHp += (this.intakeLp - this.intakeHp) * 0.025;
+      const intakeBark = this.intakeLp - this.intakeHp * 0.4;
 
       const mixL =
-        wg2OutL * 0.66 * this.curExhMix +
-        this.intakeLp * 0.48 * this.curIntMix +
+        exhFormedL * 0.72 * this.curExhMix +
+        intakeBark * 0.5 * this.curIntMix +
         mechSample * this.curMechMix;
       const mixR =
-        wg2OutR * 0.66 * this.curExhMix +
-        this.intakeLp * 0.48 * this.curIntMix +
+        exhFormedR * 0.72 * this.curExhMix +
+        intakeBark * 0.5 * this.curIntMix +
         mechSample * this.curMechMix;
 
       const outSampleL = mixL - this.dcPrevInL + 0.995 * this.dcPrevOutL;
@@ -364,8 +465,8 @@ class ApexEngineProcessor extends AudioWorkletProcessor {
       this.dcPrevInR = mixR;
       this.dcPrevOutR = outSampleR;
 
-      outL[s] = Math.tanh(outSampleL * 0.95);
-      outR[s] = Math.tanh(outSampleR * 0.95);
+      outL[s] = Math.tanh(outSampleL * 0.92);
+      outR[s] = Math.tanh(outSampleR * 0.92);
     }
 
     return true;
